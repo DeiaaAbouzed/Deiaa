@@ -39,6 +39,23 @@ MedStatix Pro brings together what researchers usually spread across SPSS, Graph
 | Charts | Heatmap, volcano, radar, Kaplan–Meier, forest |
 | Sample size | **G*Power-style a priori / post hoc / sensitivity**, t-tests, proportions, ANOVA, correlation, log-rank (Schoenfeld), diagnostic sensitivity (Buderer), Mead's resource equation for animal studies |
 
+## New in v2.4: Statistics review of a manuscript and the journal's comments
+- **🩺 Statistics review** (toolbar, Ctrl+Shift+T): give a manuscript as Word, PDF, Excel or text, the reviewers'
+  comments (a file, pasted text, or the comments in the Word margin) and, optionally, the raw data.
+- **Problems found**: the software and its version, missing Statistical analysis section, SD/SEM, n per group, repeated
+  t-tests for several groups, ANOVA without a post hoc test, Duncan / Newman-Keuls / LSD, missing normality or
+  equal-variance checks, p = 0.000, thresholds instead of exact p, no significance level, no sample-size
+  justification, possible two-factor designs, no effect sizes. Each problem has its reason and its correction.
+- **Table re-check**: every mean ± SD (or SEM) table is re-analysed from the reported means, SDs and n (one-way ANOVA
+  with Tukey-Kramer, or Welch's ANOVA with Games-Howell; identical to SciPy on raw data) and significance symbols that
+  do not match the numbers are flagged. With the raw data the whole analysis is re-run.
+- **Corrected text**: the Statistical analysis section, the figure legend and table footnote statistics sentences and
+  the software statement (software, version, vendor), with a list of what the authors must confirm.
+- **Reply to reviewers**: comments are split into points, the statistical ones are recognised and answered point by
+  point with the revised text quoted; optional polishing by Claude (your API key), with unsupported numbers flagged.
+- **Outputs**: a review report, a response letter, and for Word manuscripts a revised copy with every correction as a
+  tracked change (accept or reject in Word) and a margin comment for each problem.
+
 ## New in v2.3: Reference library (EndNote-style) and Zotero
 - **📖 Reference library** (toolbar, Ctrl+Shift+L): your own library with groups, duplicates finder, PDF links,
   edit/preview panes and drag-and-drop import.

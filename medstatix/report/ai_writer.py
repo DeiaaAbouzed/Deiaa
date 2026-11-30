@@ -105,7 +105,8 @@ def _user_message(ctx: dict) -> str:
                                                                                     default=str) + "\n</study_data>")
 
 
-def call_claude(ctx: dict, key: str, model: str = DEFAULT_MODEL, effort: str = "high", client=None) -> dict:
+def call_claude(ctx: dict, key: str, model: str = DEFAULT_MODEL, effort: str = "high", client=None,
+                system: str | None = None, schema: dict | None = None, user: str | None = None) -> dict:
     """One streamed request; returns the parsed sections. `client` is injectable for tests."""
     if client is None:
         try:
@@ -115,9 +116,9 @@ def call_claude(ctx: dict, key: str, model: str = DEFAULT_MODEL, effort: str = "
         if not key:
             raise AIWriterError("No Anthropic API key. Enter it in the Output tab or set ANTHROPIC_API_KEY.")
         client = anthropic.Anthropic(api_key=key, timeout=900, max_retries=2)
-    kw = dict(model=model, max_tokens=32000, system=SYSTEM, thinking={"type": "adaptive"},
-              output_config={"effort": effort, "format": {"type": "json_schema", "schema": SCHEMA}},
-              messages=[{"role": "user", "content": _user_message(ctx)}])
+    kw = dict(model=model, max_tokens=32000, system=system or SYSTEM, thinking={"type": "adaptive"},
+              output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema or SCHEMA}},
+              messages=[{"role": "user", "content": user or _user_message(ctx)}])
     try:     # server-side fallback: if the model declines, the API reruns the request on a suitable model
         with client.beta.messages.stream(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kw) as s:
             msg = s.get_final_message()
