@@ -67,6 +67,10 @@ class MainWindow(QMainWindow):
         if str(self.qs.value("style_version", "0")) < "2":
             SETTINGS.fig_style, SETTINGS.palette, SETTINGS.table_style = "Signature", "MedStatix Signature", "Signature"
             self.qs.setValue("style_version", "2")
+        # 2.5: GraphPad Prism look becomes the default once (Settings → Figure style can change it back)
+        if str(self.qs.value("style_version", "0")) < "3":
+            SETTINGS.fig_style, SETTINGS.palette, SETTINGS.group_plot = "Prism", "Prism", "Bar + points"
+            self.qs.setValue("style_version", "3")
 
     def _save_settings(self):
         for k, v in SETTINGS.as_dict().items():
@@ -443,13 +447,24 @@ class MainWindow(QMainWindow):
                             sizes[sh] = 0
                     best = max(sheets, key=lambda x: sizes[x])
                     items = [f"{sh}   ({sizes[sh]} " + ("خلية" if A else "cells") + ")" for sh in sheets]
+                    combo_df, combo_rep, combo_sh = SI.read_all_group_sheets(path)
+                    first = 0 if combo_df is None else 1
+                    if combo_df is not None:
+                        items.insert(0, ("كل الأوراق معًا: " if A else "All sheets together: ") + " + ".join(combo_sh)
+                                     + ("  (كل ورقة قياس)" if A else "  (each sheet = one measurement)"))
                     it, ok = QInputDialog.getItem(self, "Excel", "اختر ورقة البيانات (Sheet):" if A else "Choose the data sheet:",
-                                                  items, sheets.index(best), False)
+                                                  items, 0 if first else sheets.index(best), False)
                     if not ok:
                         return
-                    sheet = sheets[items.index(it)]
                     QApplication.setOverrideCursor(Qt.WaitCursor)
-                df, report = SI.smart_read_excel(path, sheet)
+                    if first and items.index(it) == 0:
+                        sheet = None
+                    else:
+                        sheet = sheets[items.index(it) - first]
+                if sheet is None:
+                    df, report = combo_df, combo_rep
+                else:
+                    df, report = SI.smart_read_excel(path, sheet)
             elif ext in (".csv", ".txt", ".tsv"):
                 df, report = SI.smart_read_csv(path)
             elif ext == ".pzfx":

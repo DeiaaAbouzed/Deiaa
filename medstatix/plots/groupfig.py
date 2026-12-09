@@ -131,6 +131,11 @@ def _err(v, kind):
     return e, e
 
 
+def _tint(c, f=0.5):
+    r, g, b, _ = mpl.colors.to_rgba(c)
+    return (r + (1 - r) * f, g + (1 - g) * f, b + (1 - b) * f, 1.0)
+
+
 def _darker(c, f=0.65):
     r, g, b, a = mpl.colors.to_rgba(c)
     return (r * f, g * f, b * f, 1)
@@ -233,6 +238,10 @@ def render(spec: GroupFigSpec, ax=None):
     text_lines = 2 if spec.sig_style == "Stars + exact p" else 1
     level_mm = (fs * 0.3528) * (1.25 + 0.95 * (text_lines - 1)) + 1.2      # text height + gap, in mm
     height = spec.height_mm or max(SETTINGS.fig_height_mm, 70, width * 0.62, 55 + n_levels * level_mm * 1.15)
+    if not spec.height_mm and SETTINGS.fig_style == "Prism" and spec.label_mode in ("Wrap", "Rotate 45°") and \
+            (spec.label_mode == "Rotate 45°" or max(len(str(l)) for l in labels) > 9):
+        # rotated group names take room below the axis: keep the plot itself as tall as it would be without them
+        height += max(len(str(l)) for l in labels) * fs * 0.3528 * 0.58 * 0.71 + (6 if spec.xlabel else 0)
     external = ax is not None
     with mpl.rc_context(rc):
         if external:
@@ -243,6 +252,8 @@ def render(spec: GroupFigSpec, ax=None):
             ax = fig.add_subplot(111)
         tops = []
         show_points = plot_type not in ("Bar (no points)", "Mean ± error only")
+        prism = SETTINGS.fig_style == "Prism"
+        P_MARKERS = ["o", "s", "^", "v", "D", "p", "h", "<"]
         for i, (lab, v, c) in enumerate(zip(labels, arrs, colors)):
             if not len(v):
                 tops.append(np.nan)
@@ -252,7 +263,13 @@ def render(spec: GroupFigSpec, ax=None):
             if spec.center == "median" and err_kind != "None" and len(v) >= 2:   # a median goes with its IQR, never SD
                 q1, q3 = np.percentile(v, [25, 75]); lo_e, hi_e = m - q1, q3 - m
             top = max(v.max() if show_points else m + hi_e, m + hi_e)
-            if plot_type.startswith("Bar"):
+            if plot_type.startswith("Bar") and prism:
+                face = mpl.colors.to_rgba(c, 1.0) if not show_points else _tint(c, 0.55)
+                ax.bar(i, m, width=spec.bar_width, color=face, edgecolor="black", linewidth=1.6, zorder=1)
+                if err_kind != "None":
+                    ax.errorbar(i, m, yerr=[[lo_e], [hi_e]], fmt="none", ecolor="black", capsize=7,
+                                elinewidth=1.6, capthick=1.6, zorder=4)
+            elif plot_type.startswith("Bar"):
                 ax.bar(i, m, width=spec.bar_width, color=mpl.colors.to_rgba(c, spec.fill_alpha if show_points else 0.85),
                        edgecolor=_darker(c, 0.8), linewidth=spec.line_width, zorder=1)
                 if err_kind != "None":
@@ -283,6 +300,13 @@ def render(spec: GroupFigSpec, ax=None):
                 xo = swarm_offsets(v, rng, max_width=min(0.34, spec.bar_width * 0.55),
                                    point_frac=0.022 * spec.point_size / 6)
                 sig = SETTINGS.fig_style == "Signature"
+                if prism:
+                    pc = c if mpl.colors.to_hex(c).lower() not in ("#ffffff", "#fff") else "black"
+                    ax.scatter(i + xo, v, s=(spec.point_size * 1.05) ** 2, marker=P_MARKERS[i % len(P_MARKERS)]
+                               if spec.marker == "o" else spec.marker, color=pc, edgecolor="black", linewidth=1.0,
+                               zorder=3)
+                    tops.append(top)
+                    continue
                 ax.scatter(i + xo, v, s=spec.point_size ** 2, marker=spec.marker, color=c,
                            edgecolor=("white" if sig else _darker(c)) if spec.point_edge else "none",
                            linewidth=0.8 if sig else 0.7, zorder=3, alpha=1.0 if sig else 0.95)
@@ -293,7 +317,7 @@ def render(spec: GroupFigSpec, ax=None):
 
         # axes / labels
         ax.set_xticks(range(k))
-        if spec.label_mode == "Rotate 45°":
+        if spec.label_mode == "Rotate 45°" or (prism and spec.label_mode == "Wrap" and max(len(str(l)) for l in labels) > 9):
             ax.set_xticklabels(labels, rotation=45, ha="right", rotation_mode="anchor")
         elif spec.label_mode == "Horizontal":
             ax.set_xticklabels(labels)
@@ -302,7 +326,7 @@ def render(spec: GroupFigSpec, ax=None):
             ax.set_xticklabels(["\n".join(textwrap.wrap(str(l), wrap, break_long_words=False, break_on_hyphens=False)) or str(l) for l in labels])
         ax.set_xlim(-0.6, k - 0.4)
         ax.set_ylabel(spec.ylabel)
-        if spec.xlabel:
+        if spec.xlabel and not (prism and spec.xlabel.strip().lower() in ("group", "groups", "المجموعة", "المجموعات")):
             ax.set_xlabel(spec.xlabel)
         if spec.title:
             ax.set_title(spec.title, fontweight="bold")
@@ -322,6 +346,8 @@ def render(spec: GroupFigSpec, ax=None):
                 for ref, sym in refs:
                     if ref in (a, b):
                         other = b if a == ref else a
+                        if sym == "#" and other == (spec.ref1 or labels[0]):
+                            continue
                         txt = sig_label(p, spec, sym)
                         if txt != "ns" or spec.show_ns:
                             marks[other].append((sym, txt))
@@ -329,7 +355,7 @@ def render(spec: GroupFigSpec, ax=None):
                 if not marks[l] or np.isnan(tops[i]):
                     continue
                 txt = "\n".join(t for _, t in sorted(marks[l]))
-                ax.text(i, tops[i] + 0.03 * rng, txt, ha="center", va="bottom", fontsize=fs * 0.95,
+                ax.text(i, tops[i] + 0.03 * rng, txt, ha="center", va="bottom", fontsize=fs * (1.1 if prism else 0.95),
                         linespacing=1.0, fontweight="bold")
                 top_needed = max(top_needed, tops[i] + (0.09 + 0.07 * (txt.count("\n"))) * rng)
         elif comps:
@@ -350,7 +376,8 @@ def render(spec: GroupFigSpec, ax=None):
                 level_y[lvl] = prev = y_l
             for (a, b, p), (x1, x2), lvl in zip(comps, ints, levels):
                 y = level_y[lvl]
-                ax.plot([x1 + 0.04, x1 + 0.04, x2 - 0.04, x2 - 0.04], [y, y + h, y + h, y], lw=spec.line_width * 0.85,
+                ax.plot([x1 + 0.04, x1 + 0.04, x2 - 0.04, x2 - 0.04], [y, y + h, y + h, y],
+                        lw=1.4 if prism else spec.line_width * 0.85,
                         c="black", clip_on=False, solid_capstyle="butt")
                 txt = sig_label(p, spec)
                 is_star = spec.sig_style == "Stars" and txt != "ns"
@@ -380,7 +407,11 @@ def render_panels(specs: list, ncols=None, letters=True):
     k = max(len(sp.groups) for sp in specs)
     w_panel = max(62.0, 24 + 15 * k)
     longest = max(len(str(l)) for sp in specs for l in sp.groups)
-    rot = k > 3 and longest > 9
+    fs0 = max((sp.font_size or SETTINGS.font_size) for sp in specs)
+    char_mm = fs0 * 0.3528 * (0.74 if SETTINGS.fig_style == "Prism" else 0.6)      # bold labels are wider
+    if longest <= 12:      # short names (Group 1…): widen the panel so they fit side by side
+        w_panel = max(w_panel, 26 + k * (longest * char_mm + 3))
+    rot = k > 3 and longest > 12 or (k > 1 and longest * char_mm + 3 > (w_panel - 26) / k)
     h_panel = max(62.0, w_panel * 0.85) + (min(longest, 30) * 1.3 if rot else 8)   # room for slanted group names
     with mpl.rc_context(style_rc()):
         fig = Figure(figsize=(w_panel * ncols * MM, h_panel * nrows * MM))
@@ -388,6 +419,8 @@ def render_panels(specs: list, ncols=None, letters=True):
         for i, sp in enumerate(specs):
             ax = axes[i // ncols][i % ncols]
             sp2 = sp.copy(); sp2.xlabel = ""; sp2.label_mode = "Rotate 45°" if rot else sp2.label_mode
+            if len(sp2.ylabel) > 24:       # long measurement names: two lines on the y axis
+                sp2.ylabel = "\n".join(textwrap.wrap(sp2.ylabel, max(18, len(sp2.ylabel) // 2 + 2), break_long_words=False))
             render(sp2, ax=ax)
         for j in range(n, nrows * ncols):
             axes[j // ncols][j % ncols].axis("off")

@@ -58,9 +58,12 @@ def test_text_numbers_arabic_digits_and_footer():
 def test_prism_column_table():
     grid = pd.DataFrame([["MDA"], ], dtype=object)
     grid = pd.DataFrame([["MDA", None, None], ["Control", "CCl4", "CCl4+Sily"], [2.1, 6.0, 3.1], [2.3, 5.8, 3.3], [2.0, 6.2, None]], dtype=object)
-    df, _ = tidy_grid(grid)
-    assert column_groups_candidate(df)
-    long = columns_to_groups(df, value_name=df.attrs["title"])
+    df, _ = tidy_grid(grid)        # v2.5: group-named columns are converted to Group / value automatically
+    assert list(df.columns) == ["ID", "Group", "Subject", "MDA"] and len(df) == 8
+    plain = pd.DataFrame([["A", "B", "C"], [2.1, 6.0, 3.1], [2.3, 5.8, 3.3], [2.0, 6.2, None]], dtype=object)
+    df2, _ = tidy_grid(plain)      # neutral names stay as columns; the import assistant offers the conversion
+    assert column_groups_candidate(df2)
+    long = columns_to_groups(df2, value_name="MDA")
     assert long.shape == (8, 3) and list(long.columns) == ["Group", "Replicate", "MDA"]
 
 

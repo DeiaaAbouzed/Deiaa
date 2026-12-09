@@ -29,7 +29,8 @@ CONTROL_WORDS = ("control", "normal", "sham", "vehicle", "saline", "naive", "naÃ
 
 PALETTES = {
     "MedStatix Signature": SIGNATURE,
-    "Prism": ["#1F4E9A", "#C0392B", "#2E8B57", "#E08E0B", "#7D3C98", "#17A2B8", "#5D6D7E", "#D35400"],
+    "Prism": ["#FFFFFF", "#E8384F", "#2D7DD2", "#45B36B", "#F5A623", "#8E5BB5", "#17A2B8", "#7F8C8D"],
+    "Prism classic (black & grey)": ["#FFFFFF", "#000000", "#7F7F7F", "#BFBFBF", "#404040", "#D9D9D9", "#A6A6A6", "#595959"],
     "Okabe-Ito": ["#0072B2", "#D55E00", "#009E73", "#E69F00", "#CC79A7", "#56B4E9", "#F0E442", "#000000"],
     "Grayscale": ["#000000", "#7F7F7F", "#BFBFBF", "#404040", "#A6A6A6", "#D9D9D9", "#262626", "#595959"],
     "Nature (NPG)": ["#E64B35", "#4DBBD5", "#00A087", "#3C5488", "#F39B7F", "#8491B4", "#91D1C2", "#DC0000"],
@@ -62,6 +63,17 @@ def group_colours(labels) -> list:
     """Colours for groups. With the Signature palette, control-type groups (control, sham, vehicle, normalâ€¦) get
     neutral slate tones and the other groups take the palette in order, starting with the crimson 'model' colour."""
     labels = list(labels)
+    if SETTINGS.palette.startswith("Prism"):         # Prism figures: control groups white, the others in colour
+        cols = PALETTES[SETTINGS.palette]
+        if not any(is_control(l) for l in labels):
+            return [cols[1 + i % (len(cols) - 1)] for i in range(len(labels))]
+        out, g, c = [], 0, 1
+        for l in labels:
+            if is_control(l):
+                out.append(["#FFFFFF", "#D9D9D9", "#BFBFBF"][g % 3]); g += 1
+            else:
+                out.append(cols[c % len(cols)] if cols[c % len(cols)] != "#FFFFFF" else cols[1]); c += 1
+        return out
     if SETTINGS.palette != "MedStatix Signature" or not any(is_control(l) for l in labels) or all(is_control(l) for l in labels):
         return palette(len(labels))
     out, g, c = [], 0, 1
@@ -114,6 +126,13 @@ def style_rc():
                      "axes.labelcolor": ink, "xtick.color": ink, "ytick.color": ink, "text.color": ink,
                      "axes.grid": True, "axes.grid.axis": "y", "grid.color": "#E3E8EF", "grid.linewidth": 0.7,
                      "axes.axisbelow": True, "lines.linewidth": 1.5, "axes.labelpad": 6})
+    elif st == "Prism":     # GraphPad Prism defaults: Arial bold, thick black axes, outward ticks, no grid
+        base.update({"font.weight": "bold", "axes.labelweight": "bold", "axes.titleweight": "bold",
+                     "axes.linewidth": 1.6, "xtick.major.width": 1.6, "ytick.major.width": 1.6,
+                     "xtick.major.size": 6, "ytick.major.size": 6, "xtick.minor.visible": False,
+                     "axes.edgecolor": "black", "axes.labelcolor": "black", "xtick.color": "black",
+                     "ytick.color": "black", "text.color": "black", "axes.labelpad": 5, "lines.linewidth": 1.6,
+                     "axes.xmargin": 0.05})
     elif st == "Classic":  # SPSS-like boxed
         base.update({"axes.spines.top": True, "axes.spines.right": True, "axes.linewidth": 1.0,
                      "axes.labelweight": "normal", "axes.titleweight": "normal",

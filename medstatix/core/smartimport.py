@@ -21,6 +21,12 @@ SUMMARY_RE = re.compile(r"(mean|average|avg|\bsd\b|s\.d|\bsem\b|s\.e|std|total|s
                         r"المتوسط|متوسط|الانحراف|المجموع|الوسيط)", re.I)
 REPLICATE_RE = re.compile(r"^\s*(subject|subj|rat|mouse|mice|animal|rep|replicate|sample|case|patient|no\.?|n|#|s|r|a|"
                           r"حيوان|فأر|جرذ|عينة|مكرر|حالة|مريض)?\s*[-_ ]?\s*\d+\s*$", re.I)
+DASHES_RE = re.compile(r"^[-–—_.]{2,}$")
+# column headers that name treatment groups (Prism "column" tables: one column per group)
+GROUP_NAME_RE = re.compile(r"control|normal|sham|vehicle|saline|na[iï]ve|disease|model|induc|treat|untreated|positive|negative|"
+                           r"\bgroup\s*\w+|\bg\s*\d+\b|drug|dose|\blow\b|\bhigh\b|\bmid|mg\s*/\s*kg|\+|placebo|standard|"
+                           r"ضابط|طبيعي|مجموعة|معالج|نموذج|جرعة|علاج|مرض", re.I)
+SIDE_RE = re.compile(r"^(l|r|left|right|lt|rt|يمين|يسار|أيمن|أيسر)$", re.I)
 GROUP_HDR_RE = re.compile(r"^(group|groups|treatment|groupname|المجموعة|المجموعات|مجموعة|المعالجة)$", re.I)
 
 
@@ -32,7 +38,7 @@ def to_number(v):
     if isinstance(v, (int, float, np.integer, np.floating)) and not isinstance(v, bool):
         return float(v)
     s = str(v).strip().translate(AR_DIGITS).replace("٫", ".").replace("٬", "").replace("٪", "%")
-    if s.lower() in MISSING_TOKENS:
+    if s.lower() in MISSING_TOKENS or DASHES_RE.match(s):
         return np.nan
     s = s.replace(" ", "").replace(" ", "")
     if re.fullmatch(r"[-+]?\d{1,3}(,\d{3})+(\.\d+)?", s):          # 1,234.5
@@ -51,7 +57,7 @@ def is_missing(v):
         return True
     if isinstance(v, float) and np.isnan(v):
         return True
-    return isinstance(v, str) and v.strip().lower() in MISSING_TOKENS
+    return isinstance(v, str) and (v.strip().lower() in MISSING_TOKENS or bool(DASHES_RE.match(v.strip())))
 
 
 def _txt(v):
@@ -178,8 +184,115 @@ def _ordered_category(values):
     return pd.Categorical(values, categories=order, ordered=False)
 
 
+def _group_like(headers):
+    hs = [h for h in headers if h]
+    hits = sum(bool(GROUP_NAME_RE.search(h)) for h in hs)
+    return len(hs) >= 2 and hits >= 2 and hits >= 0.5 * len(hs)
+
+
+def _attach_titles(blocks):
+    """A one-cell block (a title separated from its table by blank rows) becomes the title of the next block."""
+    out, pending = [], []
+    for b in blocks:
+        cells = [h for h in b["header"] if h]
+        if not b["rows"] and len(cells) == 1 and not b["titles"]:
+            pending.append(cells[0]); continue
+        if pending:
+            b["titles"] = pending + b["titles"]; b["title"] = b["titles"][-1]; pending = []
+        out.append(b)
+    return out
+
+
+def _wide_block(b):
+    """A table with one column per group (optionally split into sub-columns such as L / R). Returns
+    [(group, marker suffix, [values])] or None."""
+    hdr, rows = list(b["header"]), [list(r) for r in b["rows"]]
+    if not rows:
+        return None
+    textrow = lambda r: all(to_number(v) is None or is_missing(v) for v in r) and any(not is_missing(v) for v in r)
+    sub = None
+    if textrow(rows[0]) and sum(bool(SIDE_RE.match(_txt(v))) for v in rows[0]) >= 2:
+        sub = [_txt(v) for v in rows[0]]
+        last = ""
+        for j, h in enumerate(hdr):          # merged header cells: the group name spans its sub-columns
+            if h:
+                last = h
+            elif sub[j] and SIDE_RE.match(sub[j]):
+                hdr[j] = last
+    label_cols = {j for j in range(len(hdr)) if not GROUP_NAME_RE.search(hdr[j] or "") and
+                  all(to_number(r[j]) is None or is_missing(r[j]) for r in rows)}
+    data_cols = [j for j in range(len(hdr)) if j not in label_cols and hdr[j]]
+    if not _group_like(dict.fromkeys(hdr[j] for j in data_cols)):
+        return None
+    body = [r for r in rows if not textrow([r[j] for j in data_cols]) and not _is_summary_row(r)]
+    vals = [to_number(r[j]) for r in body for j in data_cols]
+    filled = [v for v in vals if v is not None and not np.isnan(v)]
+    if len(filled) < 4 or sum(v is not None for v in vals) < 0.8 * len(vals):
+        return None
+    out = []
+    for j in data_cols:
+        side = sub[j] if sub and sub[j] and SIDE_RE.match(sub[j]) else ""
+        v = [to_number(r[j]) for r in body]
+        v = [x for x in v if x is not None and not np.isnan(x)]
+        if v:
+            out.append((hdr[j], side, v))
+    return out
+
+
+def _short_title(t):
+    t = re.sub(r"\(\s*(?:by|in)\s+([^)]+)\)", r"(\1)", t or "", flags=re.I).strip()
+    t = re.sub(r"^(?:the\s+)?rats?'?s?'?\s+", "", t, flags=re.I)
+    return t[:1].upper() + t[1:]
+
+
+def _group_order(names):
+    names = list(dict.fromkeys(names))
+    nums = [re.fullmatch(r"(?:group|g|المجموعة|مجموعة)\s*(\d+)", n.strip(), re.I) for n in names]
+    if all(nums):
+        return sorted(names, key=lambda n: int(re.search(r"\d+", n).group()))
+    return names
+
+
+def wide_to_long(blocks, default_name="Value", rep=None):
+    """Combine one or more 'one column per group' tables into Group / Subject / marker columns."""
+    parts, used = [], []
+    for k, b in enumerate(blocks):
+        w = _wide_block(b)
+        if not w:
+            continue
+        used.append(b)
+        base = _short_title(b["title"]) or default_name
+        for g, side, v in w:
+            name = f"{base} ({side})" if side else base
+            for i, x in enumerate(v, 1):
+                parts.append({"Group": g, "Subject": i, "_m": name, "_v": x})
+    if not parts:
+        return None, []
+    d = pd.DataFrame(parts)
+    names = list(dict.fromkeys(d["_m"]))
+    if len(names) != len(set(names)) or d.duplicated(["Group", "Subject", "_m"]).any():
+        d["_m"] = d["_m"]
+    long = d.pivot_table(index=["Group", "Subject"], columns="_m", values="_v", aggfunc="first").reset_index()
+    long.columns.name = None
+    long = long[["Group", "Subject"] + names]
+    order = _group_order(d["Group"].tolist())
+    long["Group"] = pd.Categorical(long["Group"], categories=order)
+    long = long.sort_values(["Group", "Subject"], kind="stable").reset_index(drop=True)
+    long.insert(0, "ID", [f"{g}-{s}" for g, s in zip(long["Group"].astype(str), long["Subject"])])
+    long["Group"] = pd.Categorical(long["Group"].astype(str), categories=order)
+    if rep is not None:
+        ng = len(order)
+        rep.add(f"Each column was a group ({', '.join(order)}); the table was rearranged to one row per animal with a "
+                f"Group column, so the groups can be compared" + (f" ({len(names)} measurements: {', '.join(names)})" if len(names) > 1 else "") + ".",
+                f"كل عمود كان مجموعة ({'، '.join(order)})، فأُعيد ترتيب الجدول بحيث يكون كل حيوان في صف مع عمود للمجموعة، "
+                f"ليتمكن البرنامج من مقارنة المجموعات" + (f" ({len(names)} قياسات: {'، '.join(names)})" if len(names) > 1 else "") + ".")
+        if any(not _txt(x) for x in []):
+            pass
+    return long, used
+
+
 # --------------------------------------------------------------------------- main
-def tidy_grid(grid: pd.DataFrame) -> tuple[pd.DataFrame, Report]:
+def tidy_grid(grid: pd.DataFrame, default_name: str = "Value") -> tuple[pd.DataFrame, Report]:
     """Turn a raw cell grid (header=None) into a tidy DataFrame + report."""
     rep = Report()
     grid = grid.copy()
@@ -189,6 +302,16 @@ def tidy_grid(grid: pd.DataFrame) -> tuple[pd.DataFrame, Report]:
         return pd.DataFrame(), rep
     for b in blocks:
         b["header"], b["rows"] = _drop_empty_cols(b["header"], b["rows"])
+    blocks = _attach_titles(blocks)
+
+    long, used = wide_to_long(blocks, default_name, rep)
+    if long is not None:
+        others = [b for b in blocks if b not in used and b["rows"]]
+        if others:
+            rep.add(f"{len(others)} other block(s) on the sheet were ignored.",
+                    f"تم تجاهل {len(others)} جزء آخر في الصفحة.", "warn")
+        long.attrs["title"] = default_name
+        return long, rep
 
     grouped = [b for b in blocks if _groups_in_rows(b["header"], [r for r in b["rows"] if not _is_summary_row(r)])]
     if grouped:
@@ -312,7 +435,50 @@ def sheet_names(path: str) -> list[str]:
 
 def smart_read_excel(path: str, sheet=0) -> tuple[pd.DataFrame, Report]:
     grid = pd.read_excel(path, sheet_name=sheet, header=None, dtype=object)
-    return tidy_grid(grid)
+    name = sheet if isinstance(sheet, str) else "Value"
+    return tidy_grid(grid, _marker_name(name))
+
+
+def _marker_name(sheet):
+    s = str(sheet).strip()
+    return s[:1].upper() + s[1:] if s and not re.fullmatch(r"(sheet|ورقة)\s*\d*", s, re.I) else "Value"
+
+
+def read_all_group_sheets(path: str):
+    """Every sheet that holds 'one column per group' tables, merged into one dataset (a column per measurement), when
+    the sheets share the same groups. Returns (df, report, [sheet names]) or (None, report, [])."""
+    rep = Report()
+    parts = []
+    for sh in sheet_names(path):
+        try:
+            d, r = smart_read_excel(path, sh)
+        except Exception:      # noqa: BLE001
+            continue
+        if "Group" in d.columns and "Subject" in d.columns and len(d.columns) > 3:
+            parts.append((sh, d))
+    if len(parts) < 2:
+        return None, rep, []
+    groups = [set(map(str, d["Group"].cat.categories)) for _, d in parts]
+    ref = max(groups, key=lambda g: sum(g == x for x in groups))
+    keep = [(sh, d) for (sh, d), g in zip(parts, groups) if g == ref]
+    if len(keep) < 2:
+        return None, rep, []
+    out = keep[0][1].drop(columns=["ID"])
+    order = list(keep[0][1]["Group"].cat.categories)
+    for _, d in keep[1:]:
+        dd = d.drop(columns=["ID"])
+        dup = [c for c in dd.columns if c in out.columns and c not in ("Group", "Subject")]
+        dd = dd.rename(columns={c: f"{c} ({_})" for c in dup})
+        out = out.astype({"Group": str}).merge(dd.astype({"Group": str}), on=["Group", "Subject"], how="outer")
+    out["Group"] = pd.Categorical(out["Group"], categories=order)
+    out = out.sort_values(["Group", "Subject"], kind="stable").reset_index(drop=True)
+    out.insert(0, "ID", [f"{g}-{s}" for g, s in zip(out["Group"].astype(str), out["Subject"])])
+    skipped = [sh for sh, _ in parts if sh not in [k for k, _ in keep]]
+    rep.add(f"Sheets {', '.join(k for k, _ in keep)} have the same groups and were combined (one column per measurement)."
+            + (f" Sheet(s) {', '.join(skipped)} use different group names and can be opened on their own." if skipped else ""),
+            f"الأوراق {'، '.join(k for k, _ in keep)} لها نفس المجموعات فدُمجت في ملف واحد (عمود لكل قياس)."
+            + (f" والأوراق {'، '.join(skipped)} بأسماء مجموعات مختلفة، ويمكن فتح كل منها وحدها." if skipped else ""))
+    return out, rep, [k for k, _ in keep]
 
 
 def smart_read_csv(path: str) -> tuple[pd.DataFrame, Report]:
@@ -347,9 +513,11 @@ def guess_roles(df: pd.DataFrame) -> dict:
             groups.append(c)
             if k == 2:
                 binaries.append(c)
-        elif num and k == 2:
+        elif num and k == 2 and np.allclose(s.to_numpy(float), np.round(s.to_numpy(float))):   # 0/1 or 1/2 codes
             binaries.append(c)
             groups.append(c)
+        elif num and k == 2:
+            measures.append(c)
         elif num and k > 2:
             measures.append(c)
     # best group first: closest to 'group' name, then 3-8 levels
