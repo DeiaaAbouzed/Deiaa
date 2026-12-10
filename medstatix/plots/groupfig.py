@@ -486,22 +486,22 @@ def _fit_axes(fig, ax, k, bar_width, plot_h_mm):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     slot = max(11.0, 15.0 * bar_width / 0.6)            # mm per group
     ax_w, ax_h = k * slot * MM, plot_h_mm * MM           # inches
-    W, H = 12.0, 12.0                                    # a large provisional canvas, so nothing is clipped while measuring
-    fig.set_size_inches(W, H)
-    ax.set_position([3.0 / W, 3.0 / H, ax_w / W, ax_h / H])
     canvas = fig.canvas if hasattr(fig.canvas, "get_renderer") else FigureCanvasAgg(fig)
-    r = canvas.get_renderer()
-    bb = ax.get_tightbbox(r)
-    for t in fig.texts:
-        bb = bb.union([bb, t.get_window_extent(r)]) if hasattr(bb, "union") else bb
-    dpi = fig.dpi
-    x0, y0, x1, y1 = bb.x0 / dpi, bb.y0 / dpi, bb.x1 / dpi, bb.y1 / dpi
     pad = 2.5 * MM
-    left, bottom = 3.0 - x0 + pad, 3.0 - y0 + pad
-    right, top = x1 - (3.0 + ax_w) + pad, y1 - (3.0 + ax_h) + pad
-    Wn, Hn = left + ax_w + max(right, pad), bottom + ax_h + max(top, pad)
-    fig.set_size_inches(Wn, Hn)
-    ax.set_position([left / Wn, bottom / Hn, ax_w / Wn, ax_h / Hn])
+    left = bottom = right = top = 3.0                    # provisional margins (inches), refined by measuring
+    for _ in range(3):                                   # re-measure: text metrics can shift once the size changes
+        Wn, Hn = left + ax_w + right, bottom + ax_h + top
+        fig.set_size_inches(Wn, Hn)
+        ax.set_position([left / Wn, bottom / Hn, ax_w / Wn, ax_h / Hn])
+        r = canvas.get_renderer()
+        bbs = [ax.get_tightbbox(r)] + [t.get_window_extent(r) for t in fig.texts]
+        x0 = min(b.x0 for b in bbs) / fig.dpi; y0 = min(b.y0 for b in bbs) / fig.dpi
+        x1 = max(b.x1 for b in bbs) / fig.dpi; y1 = max(b.y1 for b in bbs) / fig.dpi
+        need = (left - x0 + pad, bottom - y0 + pad, x1 - (left + ax_w) + pad, y1 - (bottom + ax_h) + pad)
+        need = tuple(max(v, pad) for v in need)
+        if all(abs(n - o) < 0.01 for n, o in zip(need, (left, bottom, right, top))):
+            break
+        left, bottom, right, top = need
 
 
 def render_panels(specs: list, ncols=None, letters=True):
