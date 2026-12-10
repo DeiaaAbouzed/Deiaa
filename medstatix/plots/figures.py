@@ -13,6 +13,8 @@ matplotlib.use("Agg", force=False)
 import matplotlib as mpl
 import numpy as np
 from matplotlib.figure import Figure
+import logging
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)   # Arial/Helvetica are optional (DejaVu fallback)
 from scipy import stats
 
 from ..core.settings import SETTINGS
@@ -91,7 +93,9 @@ def group_colours(labels) -> list:
 def style_rc():
     s = SETTINGS
     base = {
-        "font.family": "sans-serif",
+        # concrete names, not the generic "sans-serif": a generic family is resolved again when the figure is drawn
+        # later (outside this style), which changed the font and the text size after the layout had been measured
+        "font.family": [s.font_family, "Arial", "Helvetica", "Liberation Sans", "DejaVu Sans"],
         "font.sans-serif": [s.font_family, "Arial", "Helvetica", "DejaVu Sans"],
         "font.size": s.font_size,
         "axes.titlesize": s.font_size + 1,
