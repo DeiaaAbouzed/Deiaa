@@ -131,10 +131,10 @@ def test_long_names_keep_bars_close():
         ax = fig.axes[0]
         ax_w_mm = ax.get_position().width * fig.get_size_inches()[0] * 25.4
         assert ax_w_mm < 3 * 16 + 1                            # about 15 mm per group, whatever the names
-        fig.canvas.draw() if hasattr(fig.canvas, "get_renderer") else None
         from matplotlib.backends.backend_agg import FigureCanvasAgg
         r = FigureCanvasAgg(fig).get_renderer()
-        bb = ax.get_tightbbox(r)
-        assert bb.x0 >= -1 and bb.y0 >= -1 and bb.x1 <= fig.bbox.width + 1     # nothing is clipped
+        tb = fig.get_tightbbox(r)                               # inches, independent of the renderer dpi
+        W, H = fig.get_size_inches()
+        assert tb.x0 >= -0.02 and tb.y0 >= -0.02 and tb.x1 <= W + 0.02 and tb.y1 <= H + 0.02     # nothing is clipped
     finally:
         _restore(S, old)
