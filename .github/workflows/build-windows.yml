@@ -44,10 +44,10 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: medstatix-v2.5.0
-          name: MedStatix Pro 2.5.0 (Windows)
+          tag_name: medstatix-v2.6.0
+          name: MedStatix Pro 2.6.0 (Windows)
           target_commitish: ${{ github.sha }}
-          body: "MedStatix Pro 2.5.0 – Excel sheets with one column per group are read correctly (automatic Group / value layout, titled blocks, ----- for missing animals, L / R sub-columns, several sheets with the same groups opened together), and figures now look like GraphPad Prism by default (bold Arial, thick black axes, white control bars, a symbol per group, mean ± SD with caps, significance brackets). Windows installer (MedStatixPro-Setup-2.5.0.exe) and portable ZIP."
+          body: "MedStatix Pro 2.6.0 – figures look like a published GraphPad Prism figure by default (coloured outline bars, SD up only, * # @ $ symbols vs each reference group), column width control with a fixed plot width per group (long names no longer spread the bars), a right-click menu on every figure (chart type, bar style, width, error bars, significance, colours, size, copy, save, apply to all), and New analysis: separate workspaces that never mix. Windows installer (MedStatixPro-Setup-2.6.0.exe) and portable ZIP."
           files: |
             dist/installer/*.exe
             dist/MedStatixPro-portable-win64.zip

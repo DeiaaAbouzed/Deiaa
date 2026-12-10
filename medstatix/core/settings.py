@@ -24,6 +24,10 @@ class Settings:
     ai_user_model: bool = True      # use the nucleus classifier fine-tuned on the user's own slides when present
     check_updates: bool = True      # check GitHub releases at startup
     expert_mode: bool = False      # unlock the wider ranges / options of the image tools (every edit is still logged)
+    bar_style: str = "Outline + light fill"   # Outline + light fill | Solid fill  (bar charts)
+    err_dir: str = "Up"             # Up | Both  (error bars on bar charts)
+    bar_width: float = 0.6          # column width (fraction of the space per group)
+    sig_layout: str = "Auto"        # Auto (as the analysis chose) or a layout from plots.groupfig.SIG_LAYOUTS
     interp_lang: str = "same"       # Word export interpretation language: same | en | ar | both
 
     def as_dict(self):

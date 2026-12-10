@@ -27,8 +27,14 @@ SIG_MODES = ["Significant pairs", "All pairs (with ns)", "Versus reference group
 SIG_MODES_AR = ["الأزواج الدالة فقط", "كل الأزواج (مع ns)", "مقارنة بمجموعة مرجعية", "اختيار يدوي", "بدون"]
 SIG_STYLES = ["Stars", "Exact p", "Stars + exact p"]
 SIG_STYLES_AR = ["نجوم", "قيمة p الفعلية", "نجوم + قيمة p"]
-SIG_LAYOUTS = ["Brackets", "Symbols above groups"]
-SIG_LAYOUTS_AR = ["أقواس", "رموز فوق المجموعات"]
+MULTI = "Symbols vs each group (* # @ $)"
+SIG_LAYOUTS = ["Brackets", "Symbols above groups", MULTI]
+SIG_LAYOUTS_AR = ["أقواس", "رموز فوق المجموعات (* و#)", "رموز مقارنة بكل مجموعة (* # @ $)"]
+REF_SYMBOLS = ["*", "#", "@", "$", "&", "§", "¶", "¥"]
+BAR_STYLES = ["Outline + light fill", "Solid fill"]
+BAR_STYLES_AR = ["إطار ملوّن وتعبئة فاتحة", "تعبئة كاملة"]
+ERR_DIRS = ["Up", "Both"]
+ERR_DIRS_AR = ["لأعلى فقط", "لأعلى ولأسفل"]
 STAR_SCHEMES = ["Standard: 0.05 / 0.01 / 0.001 / 0.0001", "GraphPad: 0.0332 / 0.0021 / 0.0002 / 0.0001"]
 LABEL_MODES = ["Wrap", "Rotate 45°", "Horizontal"]
 LABEL_MODES_AR = ["التفاف السطر", "مائل 45°", "أفقي"]
@@ -53,7 +59,10 @@ class GroupFigSpec:
     marker: str = "o"
     point_edge: bool = True
     line_width: float = 1.3
-    bar_width: float = 0.62
+    bar_width: float = field(default_factory=lambda: SETTINGS.bar_width)
+    bar_style: str = ""                                    # "" = the global setting
+    err_dir: str = ""                                      # "" = the global setting
+    layout_locked: bool = False                            # True once the user chose the significance layout
     font_family: str = ""
     font_size: float = 0.0
     width_mm: float = 0.0                                  # 0 = automatic
@@ -206,6 +215,53 @@ def visible_comparisons(spec: GroupFigSpec):
     return [c for c in comps if star_text(c[2], spec.star_scheme) != "ns"]
 
 
+def layout_of(spec):
+    if SETTINGS.sig_layout in SIG_LAYOUTS and not getattr(spec, "layout_locked", False):
+        return SETTINGS.sig_layout
+    return spec.sig_layout
+
+
+def reference_order(spec):
+    """Reference groups for the symbol layout: * the control, # the disease model, then @, $ … each treatment in order."""
+    from .figures import is_control
+    labels = list(spec.groups)
+    r1 = spec.ref1 if spec.ref1 in labels else next((l for l in labels if is_control(l)), labels[0])
+    means = {l: np.nanmean(np.asarray(v, float)) if len(v) else np.nan for l, v in spec.groups.items()}
+    if spec.ref2 in labels and spec.ref2 != r1:
+        r2 = spec.ref2
+    else:
+        cand = [l for l in labels if l != r1 and not is_control(l)]
+        sd = np.nanstd(np.asarray(spec.groups[r1], float), ddof=1) if len(spec.groups[r1]) > 1 else 1.0
+        sd = sd if sd and np.isfinite(sd) else 1.0
+        r2 = max(cand, key=lambda l: abs(means[l] - means[r1]) / sd if np.isfinite(means[l]) else -1) if cand else ""
+    rest = [l for l in labels if l not in (r1, r2) and not is_control(l) and (not r2 or labels.index(l) > labels.index(r2))]
+    return [r for r in [r1, r2] + rest if r]
+
+
+def multi_marks(spec):
+    """{group: "* # @"} — one symbol per reference the group differs from (p < alpha), as in GraphPad figures."""
+    labels = list(spec.groups)
+    refs = reference_order(spec)
+    P = {}
+    for a, b, p in spec.comparisons:
+        if p is not None and np.isfinite(p):
+            P[(a, b)] = P[(b, a)] = p
+    out = {l: [] for l in labels}
+    for k, ref in enumerate(refs):
+        sym = REF_SYMBOLS[k % len(REF_SYMBOLS)]
+        for l in labels:
+            if l == ref or (k >= 1 and l == refs[0]):
+                continue
+            if k >= 2 and labels.index(l) < labels.index(ref):          # treatments: only the groups after them
+                continue
+            if k == 1 and labels.index(l) < labels.index(ref) and l not in refs:
+                continue
+            p = P.get((l, ref))
+            if p is not None and p < SETTINGS.alpha:
+                out[l].append(sym)
+    return {l: " ".join(v) for l, v in out.items()}, refs
+
+
 # --------------------------------------------------------------------------- render
 def render(spec: GroupFigSpec, ax=None):
     """Draw the figure; with `ax` the plot is drawn into an existing axes (multi-panel figures)."""
@@ -229,15 +285,17 @@ def render(spec: GroupFigSpec, ax=None):
     vmin, vmax = float(allv.min()), float(allv.max())
     rng = (vmax - vmin) or abs(vmax) or 1.0
 
-    width = spec.width_mm or max(SETTINGS.fig_width_mm, 26 + 22 * k)
+    width = spec.width_mm or (max(62.0, 30 + 14 * k * spec.bar_width / 0.6) if SETTINGS.fig_style == "Prism"
+                              else max(SETTINGS.fig_width_mm, 26 + 22 * k))
     comps_vis = visible_comparisons(spec)
     n_levels = 0
-    if comps_vis and spec.sig_layout == "Brackets":
+    if comps_vis and layout_of(spec) == "Brackets":
         _idx = {l: i for i, l in enumerate(labels)}
         n_levels = max(stack_levels([(min(_idx[a], _idx[b]), max(_idx[a], _idx[b])) for a, b, _ in comps_vis])) + 1
     text_lines = 2 if spec.sig_style == "Stars + exact p" else 1
     level_mm = (fs * 0.3528) * (1.25 + 0.95 * (text_lines - 1)) + 1.2      # text height + gap, in mm
-    height = spec.height_mm or max(SETTINGS.fig_height_mm, 70, width * 0.62, 55 + n_levels * level_mm * 1.15)
+    height = spec.height_mm or max(SETTINGS.fig_height_mm, 70, width * (0.9 if SETTINGS.fig_style == "Prism" else 0.62),
+                                   55 + n_levels * level_mm * 1.15)
     if not spec.height_mm and SETTINGS.fig_style == "Prism" and spec.label_mode in ("Wrap", "Rotate 45°") and \
             (spec.label_mode == "Rotate 45°" or max(len(str(l)) for l in labels) > 9):
         # rotated group names take room below the axis: keep the plot itself as tall as it would be without them
@@ -253,6 +311,8 @@ def render(spec: GroupFigSpec, ax=None):
         tops = []
         show_points = plot_type not in ("Bar (no points)", "Mean ± error only")
         prism = SETTINGS.fig_style == "Prism"
+        outline = prism and (getattr(spec, "bar_style", "") or SETTINGS.bar_style).startswith("Outline")
+        layout = layout_of(spec)
         P_MARKERS = ["o", "s", "^", "v", "D", "p", "h", "<"]
         for i, (lab, v, c) in enumerate(zip(labels, arrs, colors)):
             if not len(v):
@@ -263,12 +323,21 @@ def render(spec: GroupFigSpec, ax=None):
             if spec.center == "median" and err_kind != "None" and len(v) >= 2:   # a median goes with its IQR, never SD
                 q1, q3 = np.percentile(v, [25, 75]); lo_e, hi_e = m - q1, q3 - m
             top = max(v.max() if show_points else m + hi_e, m + hi_e)
+            if not show_points and err_kind == "None":
+                top = m
             if plot_type.startswith("Bar") and prism:
-                face = mpl.colors.to_rgba(c, 1.0) if not show_points else _tint(c, 0.55)
-                ax.bar(i, m, width=spec.bar_width, color=face, edgecolor="black", linewidth=1.6, zorder=1)
+                up_only = (getattr(spec, "err_dir", "") or SETTINGS.err_dir) == "Up"
+                if outline:     # coloured outline, light fill, error bar in the same colour (GraphPad colour schemes)
+                    edge = _darker(c, 0.92) if mpl.colors.to_hex(c).lower() != "#ffffff" else "black"
+                    ax.bar(i, m, width=spec.bar_width, color=_tint(edge, 0.5), edgecolor=edge, linewidth=2.2, zorder=1)
+                    ecol = edge
+                else:
+                    face = mpl.colors.to_rgba(c, 1.0) if not show_points else _tint(c, 0.55)
+                    ax.bar(i, m, width=spec.bar_width, color=face, edgecolor="black", linewidth=1.6, zorder=1)
+                    ecol = "black"
                 if err_kind != "None":
-                    ax.errorbar(i, m, yerr=[[lo_e], [hi_e]], fmt="none", ecolor="black", capsize=7,
-                                elinewidth=1.6, capthick=1.6, zorder=4)
+                    ax.errorbar(i, m, yerr=[[0 if up_only else lo_e], [hi_e]], fmt="none", ecolor=ecol, capsize=6,
+                                elinewidth=2.0 if outline else 1.6, capthick=2.0 if outline else 1.6, zorder=0.9 if up_only else 4)
             elif plot_type.startswith("Bar"):
                 ax.bar(i, m, width=spec.bar_width, color=mpl.colors.to_rgba(c, spec.fill_alpha if show_points else 0.85),
                        edgecolor=_darker(c, 0.8), linewidth=spec.line_width, zorder=1)
@@ -318,7 +387,9 @@ def render(spec: GroupFigSpec, ax=None):
         # axes / labels
         ax.set_xticks(range(k))
         if spec.label_mode == "Rotate 45°" or (prism and spec.label_mode == "Wrap" and max(len(str(l)) for l in labels) > 9):
-            ax.set_xticklabels(labels, rotation=45, ha="right", rotation_mode="anchor")
+            labs = labels       # one line each: slanted names stay parallel and never overlap (as in GraphPad)
+            ax.set_xticklabels(labs, rotation=45, ha="right", rotation_mode="anchor", multialignment="right",
+                               linespacing=1.0)
         elif spec.label_mode == "Horizontal":
             ax.set_xticklabels(labels)
         else:
@@ -338,8 +409,17 @@ def render(spec: GroupFigSpec, ax=None):
 
         # significance
         comps = visible_comparisons(spec)
-        top_needed = vmax + 0.06 * rng
-        if comps and spec.sig_layout == "Symbols above groups":
+        top_needed = (np.nanmax(tops) if np.isfinite(np.nanmax(tops)) else vmax) + 0.06 * rng
+        if layout == MULTI and spec.sig_mode != "None" and SETTINGS.show_significance:
+            marks, _ = multi_marks(spec)
+            for i, l in enumerate(labels):
+                if not marks[l] or np.isnan(tops[i]):
+                    continue
+                ax.text(i, tops[i] + 0.035 * rng, marks[l], ha="center", va="bottom", fontsize=fs * (1.12 if prism else 0.95),
+                        fontweight="bold" if not prism else "normal")
+                top_needed = max(top_needed, tops[i] + 0.13 * rng)
+            comps = []
+        if comps and layout == "Symbols above groups":
             refs = [(spec.ref1 or labels[0], "*")] + ([(spec.ref2, "#")] if spec.ref2 and spec.ref2 != (spec.ref1 or labels[0]) else [])
             marks = {l: [] for l in labels}
             for a, b, p in comps:
@@ -358,7 +438,7 @@ def render(spec: GroupFigSpec, ax=None):
                 ax.text(i, tops[i] + 0.03 * rng, txt, ha="center", va="bottom", fontsize=fs * (1.1 if prism else 0.95),
                         linespacing=1.0, fontweight="bold")
                 top_needed = max(top_needed, tops[i] + (0.09 + 0.07 * (txt.count("\n"))) * rng)
-        elif comps:
+        elif comps and layout == "Brackets":
             idx = {l: i for i, l in enumerate(labels)}
             ints = [(min(idx[a], idx[b]), max(idx[a], idx[b])) for a, b, _ in comps]
             levels = stack_levels(ints)
@@ -392,9 +472,36 @@ def render(spec: GroupFigSpec, ax=None):
                         spec.y_max if spec.y_max is not None else ax.get_ylim()[1])
         if external:
             return ax
-        fig.tight_layout()
+        if prism and not spec.width_mm and not spec.height_mm:
+            _fit_axes(fig, ax, k, spec.bar_width, 52 + n_levels * level_mm * 1.15)
+        else:
+            fig.tight_layout()
     fig._mx_spec = spec
     return fig
+
+
+def _fit_axes(fig, ax, k, bar_width, plot_h_mm):
+    """GraphPad-like layout: the plot area has a fixed size per group (so bars sit close together whatever the length
+    of the group names), and the figure grows around it to fit the axis title, the slanted names and the marks."""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    slot = max(11.0, 15.0 * bar_width / 0.6)            # mm per group
+    ax_w, ax_h = k * slot * MM, plot_h_mm * MM           # inches
+    W, H = 12.0, 12.0                                    # a large provisional canvas, so nothing is clipped while measuring
+    fig.set_size_inches(W, H)
+    ax.set_position([3.0 / W, 3.0 / H, ax_w / W, ax_h / H])
+    canvas = fig.canvas if hasattr(fig.canvas, "get_renderer") else FigureCanvasAgg(fig)
+    r = canvas.get_renderer()
+    bb = ax.get_tightbbox(r)
+    for t in fig.texts:
+        bb = bb.union([bb, t.get_window_extent(r)]) if hasattr(bb, "union") else bb
+    dpi = fig.dpi
+    x0, y0, x1, y1 = bb.x0 / dpi, bb.y0 / dpi, bb.x1 / dpi, bb.y1 / dpi
+    pad = 2.5 * MM
+    left, bottom = 3.0 - x0 + pad, 3.0 - y0 + pad
+    right, top = x1 - (3.0 + ax_w) + pad, y1 - (3.0 + ax_h) + pad
+    Wn, Hn = left + ax_w + max(right, pad), bottom + ax_h + max(top, pad)
+    fig.set_size_inches(Wn, Hn)
+    ax.set_position([left / Wn, bottom / Hn, ax_w / Wn, ax_h / Hn])
 
 
 def render_panels(specs: list, ncols=None, letters=True):
@@ -462,8 +569,14 @@ def auto_caption(spec: GroupFigSpec, lang="en"):
         s += f" ({n_txt})."
         if spec.test_name:
             s += f" الاختبار: {spec.test_name}."
+        if layout_of(spec) == MULTI:
+            marks, refs = multi_marks(spec)
+            used = {x for v in marks.values() for x in v.split()}
+            pairs = [(REF_SYMBOLS[k], r) for k, r in enumerate(refs) if REF_SYMBOLS[k] in used]
+            s += " " + "، ".join(f"{y} p < {SETTINGS.alpha:g} مقارنة بـ {r}" for y, r in pairs) + "."
+            return s
         if comps:
-            if spec.sig_layout == "Symbols above groups":
+            if layout_of(spec) == "Symbols above groups":
                 r1 = spec.ref1 or labels[0]
                 s += f" * مقارنة بـ {r1}" + (f"، # مقارنة بـ {spec.ref2}" if spec.ref2 and spec.ref2 != r1 else "") + "."
             s += f" {cuts}; ns غير دال."
@@ -481,8 +594,14 @@ def auto_caption(spec: GroupFigSpec, lang="en"):
     s += f" ({n_txt})."
     if spec.test_name:
         s += f" {spec.test_name[0].upper() + spec.test_name[1:]}."
+    if layout_of(spec) == MULTI:
+        marks, allrefs = multi_marks(spec)
+        used = {x for v in marks.values() for x in v.split()}
+        pairs = [(REF_SYMBOLS[k], r) for k, r in enumerate(allrefs) if REF_SYMBOLS[k] in used]
+        s += " " + "; ".join(f"{y}p < {SETTINGS.alpha:g} versus {r}" for y, r in pairs) + "."
+        return s
     if comps:
-        if spec.sig_layout == "Symbols above groups":
+        if layout_of(spec) == "Symbols above groups":
             r1 = spec.ref1 or labels[0]
             s += f" * versus {r1}" + (f"; # versus {spec.ref2}" if spec.ref2 and spec.ref2 != r1 else "") + "."
         if spec.sig_style != "Exact p":

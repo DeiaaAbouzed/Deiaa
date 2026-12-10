@@ -30,6 +30,7 @@ CONTROL_WORDS = ("control", "normal", "sham", "vehicle", "saline", "naive", "naÃ
 PALETTES = {
     "MedStatix Signature": SIGNATURE,
     "Prism": ["#FFFFFF", "#E8384F", "#2D7DD2", "#45B36B", "#F5A623", "#8E5BB5", "#17A2B8", "#7F8C8D"],
+    "Prism vivid": ["#3B5BDB", "#E8303A", "#2EAD3A", "#B03AD6", "#FF8A1E", "#5F5F5F", "#00A0C0", "#C2185B"],
     "Prism classic (black & grey)": ["#FFFFFF", "#000000", "#7F7F7F", "#BFBFBF", "#404040", "#D9D9D9", "#A6A6A6", "#595959"],
     "Okabe-Ito": ["#0072B2", "#D55E00", "#009E73", "#E69F00", "#CC79A7", "#56B4E9", "#F0E442", "#000000"],
     "Grayscale": ["#000000", "#7F7F7F", "#BFBFBF", "#404040", "#A6A6A6", "#D9D9D9", "#262626", "#595959"],
@@ -63,6 +64,8 @@ def group_colours(labels) -> list:
     """Colours for groups. With the Signature palette, control-type groups (control, sham, vehicle, normalâ€¦) get
     neutral slate tones and the other groups take the palette in order, starting with the crimson 'model' colour."""
     labels = list(labels)
+    if SETTINGS.palette == "Prism vivid":
+        return palette(len(labels))
     if SETTINGS.palette.startswith("Prism"):         # Prism figures: control groups white, the others in colour
         cols = PALETTES[SETTINGS.palette]
         if not any(is_control(l) for l in labels):

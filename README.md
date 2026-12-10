@@ -39,6 +39,19 @@ MedStatix Pro brings together what researchers usually spread across SPSS, Graph
 | Charts | Heatmap, volcano, radar, Kaplan–Meier, forest |
 | Sample size | **G*Power-style a priori / post hoc / sensitivity**, t-tests, proportions, ANOVA, correlation, log-rank (Schoenfeld), diagnostic sensitivity (Buderer), Mead's resource equation for animal studies |
 
+## New in v2.6: the reference GraphPad look, column width, right-click menu, separate analyses
+
+- **Default figure look** matches a typical GraphPad Prism figure: coloured outline bars with a light fill, SD error bars
+  going up only in the bar colour, and one symbol per reference group (* vs control, # vs the disease model, @, $ … vs each
+  treatment). The caption lists only the symbols used.
+- **Column width**: narrow / medium / wide / custom, from the right-click menu, the side panel or the full editor. The
+  plot area now has a fixed width per group, so long group names no longer spread the bars apart or get cut off.
+- **Right-click any figure** (Figures tab, its thumbnails, or the Results view): ready-made looks, chart type, bar style,
+  column width, error bars (SD/SEM/CI, up or both), significance marks, colours, figure size, full editor, copy, save,
+  and "apply this look to all figures".
+- **New analysis** (Ctrl+Shift+N): a separate workspace with its own data, results and figures; the earlier analyses stay
+  open and are switched from the 📁 toolbar button.
+
 ## New in v2.5: Excel sheets with one column per group, and the GraphPad Prism look
 - Sheets where **each column is a group** (Normal control, Disease, Treatment low/high…) are now recognised and
   rearranged to Group / value automatically, including titled blocks on one sheet, '-----' for missing animals,

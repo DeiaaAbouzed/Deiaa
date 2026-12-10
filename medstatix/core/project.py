@@ -81,7 +81,7 @@ def spec_from_dict(d: dict):
 
 
 STYLE_FIELDS = ("plot_type", "error_bar", "colors", "fill_alpha", "point_size", "marker", "point_edge", "line_width",
-                "bar_width", "font_family", "font_size", "width_mm", "height_mm", "y_min", "y_max", "y_log", "label_mode",
+                "bar_width", "bar_style", "err_dir", "layout_locked", "font_family", "font_size", "width_mm", "height_mm", "y_min", "y_max", "y_log", "label_mode",
                 "sig_mode", "sig_style", "sig_layout", "star_scheme", "show_ns", "ref1", "ref2", "selected", "caption",
                 "title", "ylabel", "xlabel")
 

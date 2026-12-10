@@ -25,13 +25,14 @@ from .i18n import tr, lbl
 from .theme import stylesheet, output_css
 from ..core.errors import friendly
 from ..core import smartimport as SI
+from .workspaces import WorkspaceMixin
 from .widgets import (AboutDialog, AnalysisDialog, FormDialog, ImportAssistant, PandasModel, SettingsDialog, SmartDialog, VarList,
                       WizardDialog, combo, variables_frame)
 
 ICON_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "resources")
 
 
-class MainWindow(QMainWindow):
+class MainWindow(WorkspaceMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.qs = QSettings("MedStatix", "MedStatixPro")
@@ -42,6 +43,8 @@ class MainWindow(QMainWindow):
         self.entries = []   # list of dicts: {result, aid, kwargs, df}
         self.png_cache = {}
         self.current_fig = None
+        self.project_path = None
+        self._init_workspaces()
         self.setAcceptDrops(True)
         icon = os.path.join(ICON_DIR, "icon.png")
         if os.path.exists(icon):
@@ -71,6 +74,13 @@ class MainWindow(QMainWindow):
         if str(self.qs.value("style_version", "0")) < "3":
             SETTINGS.fig_style, SETTINGS.palette, SETTINGS.group_plot = "Prism", "Prism", "Bar + points"
             self.qs.setValue("style_version", "3")
+        # 2.6: the look of the user's reference GraphPad figure (coloured outline bars, SD up, * # @ $) becomes the default once
+        if str(self.qs.value("style_version", "0")) < "4":
+            from .figmenu import PRESETS
+            for k, v in PRESETS["reference"].items():
+                setattr(SETTINGS, k, v)
+            SETTINGS.bar_width = 0.6
+            self.qs.setValue("style_version", "4")
 
     def _save_settings(self):
         for k, v in SETTINGS.as_dict().items():
@@ -116,6 +126,7 @@ class MainWindow(QMainWindow):
             self.refresh_vars()
         self.refresh_output()
         self.refresh_fig_list()
+        self._ws_refresh_ui()
 
     def _act(self, text, slot, shortcut=None, tip=None):
         a = QAction(text, self)
@@ -130,6 +141,10 @@ class MainWindow(QMainWindow):
         self.a_open = self._act("📂  " + tr("open"), self.open_file, "Ctrl+O")
         self.a_save = self._act("💾  " + tr("save"), self.save_file, "Ctrl+S")
         self.a_new = self._act("🗋  " + tr("new"), self.new_data, "Ctrl+N")
+        self.a_new_analysis = self._act("🆕  " + ("تحليل جديد" if SETTINGS.language == "ar" else "New analysis"),
+                                        lambda: self.new_analysis(), "Ctrl+Shift+N",
+                                        tip="ابدأ شغلًا مستقلًا لا يختلط بالتحليل الحالي (يبقى الحالي مفتوحًا)"
+                                        if SETTINGS.language == "ar" else "Start separate work that does not mix with the current analysis")
         self.a_paste = self._act("📋  " + tr("paste"), self.paste_data, "Ctrl+Shift+V")
         self.a_smart = self._act("🧠  " + tr("smart"), self.smart_analyze, "Ctrl+M")
         self.a_wizard = self._act("🧭  " + tr("wizard"), self.wizard, "Ctrl+W")
@@ -179,6 +194,7 @@ class MainWindow(QMainWindow):
     def _build_menus(self):
         mb = self.menuBar()
         m = mb.addMenu(tr("file"))
+        m.addAction(self.a_new_analysis); m.addSeparator()
         for a in (self.a_new, self.a_open, self.a_paste, self.a_save):
             m.addAction(a)
         m.addSeparator()
@@ -259,6 +275,10 @@ class MainWindow(QMainWindow):
         tb2 = QToolBar("output"); tb2.setMovable(False); tb2.setIconSize(QSize(18, 18))
         tb2.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self.addToolBar(tb2)
+        tb2.addAction(self.a_new_analysis)
+        tb2.widgetForAction(self.a_new_analysis).setObjectName("primary")
+        tb2.addWidget(self._ws_button())
+        tb2.addSeparator()
         for a in (self.a_open, self.a_paste, self.a_save, self.a_psave):
             tb2.addAction(a)
         tb2.addSeparator()
@@ -359,6 +379,8 @@ class MainWindow(QMainWindow):
         bar.addStretch(1)
         v.addLayout(bar)
         self.out = QTextBrowser(); self.out.setOpenExternalLinks(True)
+        self.out.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.out.customContextMenuRequested.connect(self._out_context_menu)
         v.addWidget(self.out, 1)
         return w
 
@@ -368,6 +390,10 @@ class MainWindow(QMainWindow):
         self.fig_list.setResizeMode(QListView.Adjust); self.fig_list.setFixedWidth(190); self.fig_list.setSpacing(6)
         self.fig_list.setFlow(QListView.TopToBottom); self.fig_list.setWrapping(False)
         self.fig_list.currentRowChanged.connect(self.show_figure)
+        self.fig_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.fig_list.customContextMenuRequested.connect(
+            lambda pos: self._fig_menu(self.fig_list.row(self.fig_list.itemAt(pos)) if self.fig_list.itemAt(pos) else -1,
+                                       self.fig_list.viewport().mapToGlobal(pos)))
         lay.addWidget(self.fig_list)
         self.canvas_box = QVBoxLayout()
         cw = QWidget(); cw.setLayout(self.canvas_box)
@@ -387,7 +413,24 @@ class MainWindow(QMainWindow):
         self.q_style = combo(__import__("medstatix.plots.figures", fromlist=["FIG_STYLES"]).FIG_STYLES, SETTINGS.fig_style)
         self.q_plot = combo(__import__("medstatix.plots.figures", fromlist=["GROUP_PLOT_TYPES"]).GROUP_PLOT_TYPES, SETTINGS.group_plot)
         self.q_err = combo(["SD", "SEM", "95% CI"], SETTINGS.error_bar)
+        from ..plots import groupfig as G
+        A = SETTINGS.language == "ar"
+        self.q_bstyle = QComboBox(); self.q_edir = QComboBox(); self.q_layout = QComboBox()
+        for cb, vals, names, cur in ((self.q_bstyle, G.BAR_STYLES, G.BAR_STYLES_AR, SETTINGS.bar_style),
+                                     (self.q_edir, G.ERR_DIRS, G.ERR_DIRS_AR, SETTINGS.err_dir),
+                                     (self.q_layout, G.SIG_LAYOUTS, G.SIG_LAYOUTS_AR, SETTINGS.sig_layout)):
+            for v_, n_ in zip(vals, names if A else vals):
+                cb.addItem(n_, v_)
+            cb.setCurrentIndex(max(cb.findData(cur), 0))
+        self.q_bw = QDoubleSpinBox(); self.q_bw.setRange(0.2, 0.95); self.q_bw.setSingleStep(0.05); self.q_bw.setDecimals(2)
+        self.q_bw.setValue(SETTINGS.bar_width)
         f.addRow(tr("palette"), self.q_pal); f.addRow(tr("style"), self.q_style); f.addRow(tr("plot_type"), self.q_plot); f.addRow(tr("error_bar"), self.q_err)
+        f.addRow("شكل العمود" if A else "Bar style", self.q_bstyle)
+        f.addRow("عرض العمود" if A else "Column width", self.q_bw)
+        f.addRow("اتجاه الخطأ" if A else "Error direction", self.q_edir)
+        f.addRow("علامات الدلالة" if A else "Significance", self.q_layout)
+        tip = QLabel("💡 كليك يمين على أي رسم لتغيير شكله فورًا" if A else "💡 Right-click any figure to change its look instantly")
+        tip.setWordWrap(True); tip.setObjectName("hint"); f.addRow(tip)
         b2 = QPushButton("🎨  " + tr("restyle")); b2.clicked.connect(self.quick_restyle); f.addRow(b2)
         b3 = QPushButton("🖼  " + tr("export_fig")); b3.setObjectName("primary"); b3.clicked.connect(self.export_current_fig); f.addRow(b3)
         b4 = QPushButton(tr("export_all_figs")); b4.clicked.connect(self.export_all_figs); f.addRow(b4)
@@ -839,6 +882,8 @@ class MainWindow(QMainWindow):
         fig = figs[row][2].content
         self.current_fig = (row, fig)
         canvas = FigureCanvasQTAgg(fig)
+        canvas.setContextMenuPolicy(Qt.CustomContextMenu)
+        canvas.customContextMenuRequested.connect(lambda pos, r=row, c=canvas: self._fig_menu(r, c.mapToGlobal(pos)))
         self.canvas_box.addWidget(NavigationToolbar2QT(canvas, self))
         self.canvas_box.addWidget(canvas, 1)
         canvas.draw()
@@ -871,17 +916,107 @@ class MainWindow(QMainWindow):
         self.png_cache.pop(id(fig), None)
         self.refresh_output()
 
-    def _replace_fig(self, row, spec, caption=None):
-        from ..plots.groupfig import render, caption_for
+    def _replace_fig(self, row, spec, caption=None, refresh=True):
+        from ..plots.groupfig import render, render_panels, caption_for
         ei, fi, b = self.all_figs()[row]
         self.png_cache.pop(id(b.content), None)
-        b.content = render(spec)
-        b.caption = caption or caption_for(spec)
+        if isinstance(spec, list):           # multi-panel figure (journal table): keep its caption
+            b.content = render_panels(spec)
+            b.caption = caption or b.caption
+        else:
+            b.content = render(spec)
+            b.caption = caption or caption_for(spec)
         self.entries[ei].setdefault("edited", {})[fi] = spec
+        if not refresh:
+            return
+        pos = self.out.verticalScrollBar().value()
         self.refresh_output()
+        self.out.verticalScrollBar().setValue(pos)
         self.refresh_fig_list()
         if 0 <= row < self.fig_list.count():
             self.fig_list.setCurrentRow(row)
+
+    # ---------------- right-click menu on figures
+    def _fig_menu(self, row, gpos):
+        from .figmenu import build_menu
+        if row < 0:
+            return
+        build_menu(self, row, self).exec(gpos)
+
+    def _out_context_menu(self, pos):
+        from PySide6.QtGui import QTextCursor
+        c1 = self.out.cursorForPosition(pos)
+        c2 = self.out.cursorForPosition(pos); c2.movePosition(QTextCursor.MoveOperation.Right)
+        names = [c1.charFormat(), c2.charFormat()]     # the image is the character before or after the hit position
+        row = -1
+        for fmt in names:
+            if fmt.isImageFormat():
+                row = self._row_of_url(fmt.toImageFormat().name())
+                if row >= 0:
+                    break
+        if row >= 0:
+            self._fig_menu(row, self.out.viewport().mapToGlobal(pos))
+        else:
+            self.out.createStandardContextMenu(pos).exec(self.out.viewport().mapToGlobal(pos))
+
+    def _row_of_url(self, url):
+        for i, (_ei, _fi, b) in enumerate(self.all_figs()):
+            if url == f"fig://{id(b.content)}":
+                return i
+        return -1
+
+    def apply_to_fig(self, row, fn):
+        from .figmenu import spec_of, edit_spec
+        figs = self.all_figs()
+        if not (0 <= row < len(figs)):
+            return
+        spec = spec_of(figs[row][2].content)
+        if spec is None:
+            return
+        cap = figs[row][2].caption
+        keep_cap = (spec[0] if isinstance(spec, list) else spec).caption
+        self._replace_fig(row, edit_spec(spec, fn), cap if keep_cap else None)
+
+    def apply_look_to_all(self, row):
+        from .figmenu import spec_of, edit_spec, LOOK_FIELDS
+        figs = self.all_figs()
+        src = spec_of(figs[row][2].content)
+        src = src[0] if isinstance(src, list) else src
+        if src is None:
+            return
+        def copy_look(s):
+            for f in LOOK_FIELDS:
+                setattr(s, f, getattr(src, f))
+        for i, (_ei, _fi, b) in enumerate(figs):
+            sp = spec_of(b.content)
+            if sp is not None and i != row:
+                self._replace_fig(i, edit_spec(sp, copy_look), b.caption if (sp[0] if isinstance(sp, list) else sp).caption else None,
+                                  refresh=False)
+        self.refresh_output(); self.refresh_fig_list()
+        if 0 <= row < self.fig_list.count():
+            self.fig_list.setCurrentRow(row)
+
+    def edit_fig_row(self, row):
+        if 0 <= row < self.fig_list.count():
+            self.fig_list.setCurrentRow(row); self.show_figure(row)
+        self.edit_current_fig()
+
+    def export_fig_row(self, row):
+        if 0 <= row < self.fig_list.count():
+            self.fig_list.setCurrentRow(row); self.show_figure(row)
+        self.export_current_fig()
+
+    def sync_quick_panel(self):
+        for cb, v in ((getattr(self, "q_pal", None), SETTINGS.palette), (getattr(self, "q_style", None), SETTINGS.fig_style),
+                      (getattr(self, "q_plot", None), SETTINGS.group_plot), (getattr(self, "q_err", None), SETTINGS.error_bar)):
+            if cb is not None and cb.findText(v) >= 0:
+                cb.setCurrentIndex(cb.findText(v))
+        for cb, v in ((getattr(self, "q_bstyle", None), SETTINGS.bar_style), (getattr(self, "q_edir", None), SETTINGS.err_dir),
+                      (getattr(self, "q_layout", None), SETTINGS.sig_layout)):
+            if cb is not None and cb.findData(v) >= 0:
+                cb.setCurrentIndex(cb.findData(v))
+        if getattr(self, "q_bw", None) is not None:
+            self.q_bw.setValue(SETTINGS.bar_width)
 
     def edit_current_fig(self):
         A = SETTINGS.language == "ar"
@@ -941,6 +1076,14 @@ class MainWindow(QMainWindow):
     def quick_restyle(self):
         SETTINGS.palette = self.q_pal.currentText(); SETTINGS.fig_style = self.q_style.currentText()
         SETTINGS.group_plot = self.q_plot.currentText(); SETTINGS.error_bar = self.q_err.currentText()
+        SETTINGS.bar_style = self.q_bstyle.currentData(); SETTINGS.err_dir = self.q_edir.currentData()
+        SETTINGS.sig_layout = self.q_layout.currentData()
+        if abs(self.q_bw.value() - SETTINGS.bar_width) > 1e-9:       # a new column width applies to every figure
+            SETTINGS.bar_width = self.q_bw.value()
+            for e in self.entries:
+                for fi, sp in list((e.get("edited") or {}).items()):
+                    from .figmenu import edit_spec
+                    e["edited"][fi] = edit_spec(sp, lambda s: setattr(s, "bar_width", SETTINGS.bar_width))
         self._save_settings()
         row = self.fig_list.currentRow()
         self.restyle_all()
@@ -958,7 +1101,7 @@ class MainWindow(QMainWindow):
     def rerun_entries(self, use_current_df=False):
         """Re-run every analysis (on its own data, or on the current data after it changed), keeping the user's figure
         edits and edited captions. Returns a list of (title, error) for analyses that could not be re-run."""
-        from ..plots.groupfig import render, caption_for
+        from ..plots.groupfig import render, render_panels, caption_for
         from ..core.project import restyle
         errors = []
         QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -978,6 +1121,10 @@ class MainWindow(QMainWindow):
                     errors.append((e.get("title") or e["aid"], ex)); continue
                 figs = e["result"].figures
                 for fi, spec in list((e.get("edited") or {}).items()):
+                    if fi < len(figs) and isinstance(spec, list):      # edited multi-panel figure
+                        if use_current_df:
+                            e["edited"].pop(fi); continue
+                        figs[fi].content = render_panels(spec); continue
                     if fi < len(figs):
                         new_spec = getattr(figs[fi].content, "_mx_spec", None)
                         spec2 = restyle(new_spec, spec) if (use_current_df and new_spec is not None) else spec
@@ -1014,7 +1161,7 @@ class MainWindow(QMainWindow):
         from ..core.project import save_project
         A = SETTINGS.language == "ar"
         path, _ = QFileDialog.getSaveFileName(self, "حفظ المشروع" if A else "Save project",
-                                              getattr(self, "project_path", "") or "MedStatix_project.msx",
+                                              getattr(self, "project_path", "") or f"{self.ws_name}.msx",
                                               "MedStatix project (*.msx)")
         if not path:
             return

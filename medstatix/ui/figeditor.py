@@ -157,11 +157,16 @@ class FigureEditorDialog(QDialog):
         self.p_edge = self._check(T("Dark outline around points", "حد داكن حول النقاط"), self.spec.point_edge)
         self.p_lw = self._dspin(0.5, 4, self.spec.line_width, 0.1, 1)
         self.p_bw = self._dspin(0.2, 0.95, self.spec.bar_width, 0.05, 2)
+        ar = SETTINGS.language == "ar"
+        self.p_bstyle = self._combo(G.BAR_STYLES_AR if ar else G.BAR_STYLES, self.spec.bar_style or SETTINGS.bar_style, G.BAR_STYLES)
+        self.p_edir = self._combo(G.ERR_DIRS_AR if ar else G.ERR_DIRS, self.spec.err_dir or SETTINGS.err_dir, G.ERR_DIRS)
         f.addRow(T("Point size", "حجم النقطة"), self.p_size)
         f.addRow(T("Point shape", "شكل النقطة"), self.p_marker)
         f.addRow("", self.p_edge)
         f.addRow(T("Line width", "سُمك الخطوط"), self.p_lw)
         f.addRow(T("Bar / box width", "عرض العمود/الصندوق"), self.p_bw)
+        f.addRow(T("Bar style (Prism)", "شكل العمود (Prism)"), self.p_bstyle)
+        f.addRow(T("Error bar direction", "اتجاه خط الخطأ"), self.p_edir)
         return w
 
     def _tab_axes(self):
@@ -198,7 +203,7 @@ class FigureEditorDialog(QDialog):
         w = QWidget(); f = QFormLayout(w)
         ar = SETTINGS.language == "ar"
         self.s_mode = self._combo(G.SIG_MODES_AR if ar else G.SIG_MODES, self.spec.sig_mode, G.SIG_MODES)
-        self.s_layout = self._combo(G.SIG_LAYOUTS_AR if ar else G.SIG_LAYOUTS, self.spec.sig_layout, G.SIG_LAYOUTS)
+        self.s_layout = self._combo(G.SIG_LAYOUTS_AR if ar else G.SIG_LAYOUTS, G.layout_of(self.spec), G.SIG_LAYOUTS)
         self.s_style = self._combo(G.SIG_STYLES_AR if ar else G.SIG_STYLES, self.spec.sig_style, G.SIG_STYLES)
         self.s_scheme = self._combo(G.STAR_SCHEMES, self.spec.star_scheme)
         self.s_ns = self._check(T("Show non-significant (ns)", "إظهار غير الدال (ns)"), self.spec.show_ns)
@@ -265,6 +270,7 @@ class FigureEditorDialog(QDialog):
             self._build_color_buttons()
         s.point_size = self.p_size.value(); s.marker = G.MARKERS[self.p_marker.currentData()]; s.point_edge = self.p_edge.isChecked()
         s.line_width = self.p_lw.value(); s.bar_width = self.p_bw.value()
+        s.bar_style = self.p_bstyle.currentData(); s.err_dir = self.p_edir.currentData()
         s.title = self.a_title.text(); s.xlabel = self.a_x.text(); s.ylabel = self.a_y.text()
         s.font_family = self.a_font.currentData(); s.font_size = self.a_fs.value()
         if self.a_auto_y.isChecked():
@@ -273,7 +279,7 @@ class FigureEditorDialog(QDialog):
             s.y_min, s.y_max = self.a_ymin.value(), self.a_ymax.value()
         s.y_log = self.a_log.isChecked(); s.label_mode = self.a_lab.currentData()
         s.width_mm = self.a_w.value(); s.height_mm = self.a_h.value()
-        s.sig_mode = self.s_mode.currentData(); s.sig_layout = self.s_layout.currentData(); s.sig_style = self.s_style.currentData()
+        s.sig_mode = self.s_mode.currentData(); s.sig_layout = self.s_layout.currentData(); s.layout_locked = True; s.sig_style = self.s_style.currentData()
         s.star_scheme = self.s_scheme.currentData(); s.show_ns = self.s_ns.isChecked()
         s.ref1 = self.s_ref1.currentData(); s.ref2 = self.s_ref2.currentData() or ""
         s.selected = [self.s_list.item(i).data(Qt.UserRole) for i in range(self.s_list.count())

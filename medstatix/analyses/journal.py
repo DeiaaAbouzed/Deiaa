@@ -168,7 +168,7 @@ def journal_table(df, variables, group, control="", model="", dispersion="Mean Â
         pairs_v = _pairwise(g, test, post)[0]
         comps = [(a, b, p) for (a, b), p in pairs_v.items() if a < b]
         specs.append(GroupFigSpec(groups=g, ylabel=v, comparisons=comps, center="median" if npar else "mean",
-                                  plot_type="Box + points" if npar else "Bar + points", error_bar="SEM" if sem else "SD",
+                                  plot_type="Box + points" if npar else "", error_bar="SEM" if sem else "SD",
                                   sig_mode="Versus reference group", sig_layout="Symbols above groups", ref1=ctrl, ref2=mdl or "",
                                   test_name=f"{test} followed by {post}"))
     res.table(tab, f"Effect of the treatments on {', '.join(cols)}" if len(cols) <= 4 else "Summary of all markers", note, p_columns=())
