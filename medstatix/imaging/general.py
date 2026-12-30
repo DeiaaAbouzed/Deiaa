@@ -247,17 +247,20 @@ OPS = {
 # operations that change the relation between pixel values in a way blots must not undergo
 NOT_FOR_BLOTS = {"gamma", "clahe", "denoise", "dejpeg", "sharpen", "paper_white", "saturation", "white_balance"}
 
+# v2.7: more automatic modes and manual tools (imaging/enhance.py), registered here so every pipeline uses them
+from . import enhance as EN   # noqa: E402
+OPS.update(EN.NEW_OPS)
+NOT_FOR_BLOTS |= EN.NONLINEAR
+
 
 def preset(kind: str, img=None) -> list[dict]:
     """One-click recipe for each image type (conservative)."""
     f = to_f(img) if img is not None else None
     if kind == "photo":
-        st = [{"op": "white_balance", "params": {"strength": 0.8}}, {"op": "levels", "params": {"low": 0.2, "high": 99.9}},
-              {"op": "gamma", "params": {}}, {"op": "clahe", "params": {"strength": 0.25}}]
-        if f is not None and noise_sigma(f) > 0.012:
-            st.append({"op": "denoise", "params": {"strength": 0.4}})
-        st.append({"op": "sharpen", "params": {"amount": 0.4, "radius": 1.0}})
-        return st
+        if f is not None:           # v2.7: measured, adaptive recipe (noise, haze, uneven lighting, colour cast)
+            return EN.mode_steps("smart", f, "photo")
+        return [{"op": "white_balance", "params": {"strength": 0.8}}, {"op": "levels", "params": {"low": 0.2, "high": 99.9}},
+                {"op": "gamma", "params": {}}, {"op": "sharpen2", "params": {"amount": 0.4, "radius": 1.0, "threshold": 0.02}}]
     if kind == "blot":
         st = [{"op": "straighten", "params": {}}, {"op": "grayscale", "params": {}}]
         if f is not None and np.median(_gray(f)) < 0.4:
@@ -281,8 +284,17 @@ def apply(img, steps, kind=None, expert=False):
     (each one is still recorded and disclosed in the methods text)."""
     f = to_f(img)
     done = []
+    base = f
     for st in steps:
         if kind == "blot" and st["op"] in NOT_FOR_BLOTS and not expert:
+            continue
+        if st["op"] == "mark":            # remember the image here; a later "mix" blends back toward it
+            base = f; continue
+        if st["op"] == "mix":             # strength of the automatic enhancement (0 = none, 1 = full, >1 = stronger)
+            k = float(st.get("params", {}).get("strength", 1.0))
+            if k != 1.0 and base.shape == f.shape:
+                f = np.clip(base + k * (f - base), 0, 1)
+                done.append({"op": "mix", "params": {"strength": k}, "details": {"strength": k}})
             continue
         fn = OPS[st["op"]][0]
         f, det = fn(f, **st.get("params", {}))
@@ -352,7 +364,9 @@ def upscale(img, factor: float, method: str = "sharp", iterations: int = 5):
 def quality(img) -> dict:
     f = to_f(img)
     g = _gray(f)
-    return {"pixels": f"{img.shape[1]} × {img.shape[0]}", "sharpness": round(sharpness(f), 1),
+    gg = ndi.gaussian_filter(g, 1.0)      # edge strength after a light blur: real detail, not noise
+    edge = float(np.percentile(np.hypot(ndi.sobel(gg, 0), ndi.sobel(gg, 1)), 95))
+    return {"pixels": f"{img.shape[1]} × {img.shape[0]}", "sharpness": round(edge * 100, 1),
             "noise": round(noise_sigma(f) * 255, 2), "contrast (SD)": round(float(g.std()) * 100, 1),
             "clipped dark %": round(float((g < 0.01).mean() * 100), 2), "clipped bright %": round(float((g > 0.99).mean() * 100), 2)}
 
@@ -372,7 +386,10 @@ class FigureLog:
     def methods_text(self) -> str:
         if not self.steps and not self.resize:
             return "Images are presented without processing."
-        names = [OPS[s["op"]][1].lower() for s in self.steps]
+        names = [OPS[s["op"]][1].lower() for s in self.steps if s["op"] in OPS]
+        bl = next((s["params"]["strength"] for s in self.steps if s["op"] in ("blend", "mix")), None)
+        if bl is not None:
+            names.append(f"automatic enhancement applied at {bl * 100:.0f}% strength")
         t = ("Images were adjusted in MedStatix Pro with global operations applied equally to the whole image"
              + (f" ({', '.join(names)})" if names else "") + ". No local editing, cloning or generative/AI-based pixel "
              "synthesis was performed and no features were added, removed or obscured. Original files were retained.")
@@ -398,7 +415,7 @@ class FigureLog:
 
 
 def process(img, kind="auto", steps=None, width_mm=None, dpi=None, upscale_method="sharp", allow_upscale=True,
-            max_factor=None, expert=False, tag_only=False):
+            max_factor=None, expert=False, tag_only=False, strength=1.0):
     """Full pipeline for one image: enhancement, then resampling to the print size. Returns (image, FigureLog, plan).
     expert: blots accept every operation and enlargement may reach ×8 (or whatever the requested size needs, up to ×16
     with max_factor). tag_only: keep the pixels and only write the requested dpi; the printed width then follows from
@@ -406,6 +423,9 @@ def process(img, kind="auto", steps=None, width_mm=None, dpi=None, upscale_metho
     kind = detect_kind(img) if kind == "auto" else kind
     steps = preset(kind, img) if steps is None else steps
     out, done = apply(img, steps, kind, expert)
+    if strength != 1.0 and done:
+        out = EN.blend(img[..., :3], out, strength)
+        done.append({"op": "blend", "params": {"strength": strength}, "details": {"strength": strength}})
     log = FigureLog(kind=kind, steps=done)
     plan = None
     max_factor = max_factor or (8.0 if expert else 4.0)

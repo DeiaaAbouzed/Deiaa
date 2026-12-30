@@ -107,8 +107,9 @@ def friedman(df, measures, adjust="Bonferroni"):
     res.table(pd.DataFrame([{"χ²": chi, "df": k - 1, "p": p, "Kendall's W": Wk}]), "Friedman test")
     pr = []
     for i, j in itertools.combinations(range(k), 2):
-        w = stats.wilcoxon(Y[:, i], Y[:, j])
-        pr.append([measures[i], measures[j], np.median(Y[:, i] - Y[:, j]), w.statistic, w.pvalue])
+        from .compare import signed_rank          # same rules as R wilcox.test (exact only without ties / zeros)
+        _V, W_, _z, p_, _how = signed_rank(Y[:, i] - Y[:, j])
+        pr.append([measures[i], measures[j], np.median(Y[:, i] - Y[:, j]), W_, p_])
     padj = p_adjust([r[4] for r in pr], adjust)
     res.table(pd.DataFrame([r + [q] for r, q in zip(pr, padj)], columns=["A", "B", "Median diff.", "W", "p (unadj.)", "p (adj.)"]),
               f"Pairwise Wilcoxon signed-rank ({adjust})", p_columns=("p (unadj.)", "p (adj.)"))

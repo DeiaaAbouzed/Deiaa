@@ -796,11 +796,29 @@ class MainWindow(WorkspaceMixin, QMainWindow):
             self.open_analysis(dlg.choice)
 
     # ------------------------------------------------------------------ output rendering
-    def _png(self, fig, dpi=160):
+    def _png(self, fig, dpi=None):
+        """PNG for the Results view and thumbnails, rendered for the screen's real pixel density (sharp on 4K / 150 %
+        Windows scaling): about 2.5 × the logical display width."""
         key = id(fig)
         if key not in self.png_cache:
+            if dpi is None:
+                from ..core.result import fig_width_px
+                dpr = max(1.0, self.devicePixelRatioF())
+                w_in = max(fig.get_size_inches()[0], 0.5)
+                dpi = min(600, max(200, fig_width_px(fig) * dpr * 1.25 / w_in))
             self.png_cache[key] = fig_to_png_bytes(fig, dpi=dpi)
         return self.png_cache[key]
+
+    def _screen_image(self, fig):
+        """The figure as a QImage of exactly display-width × device-pixel-ratio pixels (no blurry rescaling)."""
+        from ..core.result import fig_width_px
+        img = QImage.fromData(QByteArray(self._png(fig)))
+        dpr = max(1.0, self.devicePixelRatioF())
+        tw = int(round(fig_width_px(fig) * dpr))
+        if img.width() and img.width() != tw:
+            img = img.scaledToWidth(tw, Qt.SmoothTransformation)
+        img.setDevicePixelRatio(dpr)
+        return img
 
     def refresh_output(self, scroll_end=False):
         doc = QTextDocument()
@@ -809,7 +827,7 @@ class MainWindow(WorkspaceMixin, QMainWindow):
         for e in self.entries:
             for b in e["result"].figures:
                 url = f"fig://{id(b.content)}"
-                img = QImage.fromData(QByteArray(self._png(b.content)))
+                img = self._screen_image(b.content)
                 doc.addResource(QTextDocument.ImageResource, QUrl(url), img)
                 ids[id(b.content)] = url
         if self.entries:
@@ -1225,11 +1243,7 @@ class MainWindow(WorkspaceMixin, QMainWindow):
     FIG_FILTER = "TIFF 600 dpi (*.tiff);;PNG (*.png);;SVG vector (*.svg);;PDF vector (*.pdf);;EPS (*.eps)"
 
     def _export_fig_to(self, fig, path, dpi, width_mm):
-        h = None
-        if width_mm:
-            w0, h0 = fig.get_size_inches()
-            h = width_mm * h0 / w0
-        export_figure(fig, path, dpi, width_mm, h)
+        export_figure(fig, path, dpi, width_mm or None)
 
     def export_current_fig(self):
         if not self.current_fig:

@@ -44,10 +44,10 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: medstatix-v2.6.0
-          name: MedStatix Pro 2.6.0 (Windows)
+          tag_name: medstatix-v2.7.0
+          name: MedStatix Pro 2.7.0 (Windows)
           target_commitish: ${{ github.sha }}
-          body: "MedStatix Pro 2.6.0 – figures look like a published GraphPad Prism figure by default (coloured outline bars, SD up only, * # @ $ symbols vs each reference group), column width control with a fixed plot width per group (long names no longer spread the bars), a right-click menu on every figure (chart type, bar style, width, error bars, significance, colours, size, copy, save, apply to all), and New analysis: separate workspaces that never mix. Windows installer (MedStatixPro-Setup-2.6.0.exe) and portable ZIP."
+          body: "MedStatix Pro 2.7.0 – research images studio with nine automatic looks (thumbnails, best result starred, strength slider) and manual tools for light, clarity, colour, noise (five methods), sharpening and geometry, with saved presets; statistics figures sharp on high-DPI screens and exported at an exact print width and dpi (RGB, editable text in PDF/SVG); Wilcoxon signed-rank p values now match R and SPSS with ties, and 18 more checks against R. Windows installer (MedStatixPro-Setup-2.7.0.exe) and portable ZIP."
           files: |
             dist/installer/*.exe
             dist/MedStatixPro-portable-win64.zip

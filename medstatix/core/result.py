@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 
 APP_NAME = "MedStatix Pro"
-APP_VERSION = "2.6.0"
+APP_VERSION = "2.7.0"
 
 
 # ----------------------------------------------------------------------------
@@ -307,7 +307,7 @@ def fig_to_base64(fig, dpi=110) -> str:
 
 def fig_to_png_bytes(fig, dpi=150) -> bytes:
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight")
+    fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight", facecolor="white")
     return buf.getvalue()
 
 

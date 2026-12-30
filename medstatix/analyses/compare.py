@@ -119,6 +119,40 @@ def ttest_paired(df, var1, var2, alternative="two-sided"):
     return res
 
 
+def signed_rank(diff, alternative="two-sided"):
+    """Wilcoxon signed-rank test computed exactly as R's wilcox.test (and SPSS asymptotic when there are ties): zero
+    differences are dropped; the exact distribution is used only for n < 50 without ties or zeros; otherwise the normal
+    approximation with tie and continuity corrections. Returns (V = sum of positive ranks, smaller rank sum, z, p, method)."""
+    diff = np.asarray(diff, float)
+    diff = diff[~np.isnan(diff)]
+    zeros = int((diff == 0).sum())
+    nz = diff[diff != 0]
+    n = len(nz)
+    if n == 0:
+        return np.nan, np.nan, np.nan, 1.0, "no non-zero differences"
+    ranks = stats.rankdata(np.abs(nz))
+    V = float(ranks[nz > 0].sum())
+    small = float(min(V, n * (n + 1) / 2 - V))
+    _, t = np.unique(np.abs(nz), return_counts=True)
+    ties = bool(np.any(t > 1))
+    mu = n * (n + 1) / 4
+    sigma = math.sqrt(n * (n + 1) * (2 * n + 1) / 24 - np.sum(t ** 3 - t) / 48)
+    z_raw = (V - mu) / sigma if sigma else np.nan
+    if n < 50 and not ties and not zeros:
+        p = stats.wilcoxon(nz, alternative=alternative, method="exact").pvalue
+        return V, small, z_raw, float(p), "exact"
+    d = V - mu
+    corr = {"two-sided": 0.5 * np.sign(d), "greater": 0.5, "less": -0.5}[alternative]
+    z = (d - corr) / sigma if sigma else np.nan
+    if alternative == "two-sided":
+        p = 2 * min(stats.norm.sf(z), stats.norm.cdf(z))
+    elif alternative == "greater":
+        p = stats.norm.sf(z)
+    else:
+        p = stats.norm.cdf(z)
+    return V, small, z_raw, float(min(1.0, p)), "normal approximation with tie and continuity corrections"
+
+
 @register("ttest_one", "compare", "One-sample t-test", "اختبار t لعينة واحدة",
           [P("variable", "Variable", "المتغير", "var_num"),
            P("mu", "Test value (μ0)", "القيمة المرجعية", "float", default=0.0),
@@ -129,12 +163,12 @@ def ttest_one(df, variable, mu=0.0, alternative="two-sided"):
     r = stats.ttest_1samp(x, mu, alternative=alternative)
     ci = r.confidence_interval(0.95)
     d = (x.mean() - mu) / x.std(ddof=1)
-    w = stats.wilcoxon(x - mu) if np.any(x != mu) else None
+    w_p = signed_rank(x - mu)[3] if np.any(x != mu) else np.nan
     res = Result("One-sample t-test", f"{variable} vs μ0 = {mu}")
     res.table(pd.DataFrame([{"n": len(x), "Mean": x.mean(), "SD": x.std(ddof=1), "Test value": mu,
                              "Mean diff.": x.mean() - mu, "95% CI lower": ci.low + 0 if False else ci.low - mu,
                              "95% CI upper": ci.high - mu, "t": r.statistic, "df": r.df, "p": r.pvalue, "Cohen's d": d,
-                             "Wilcoxon p": w.pvalue if w else np.nan}]), "One-sample test",
+                             "Wilcoxon p": w_p}]), "One-sample test",
               "CI is for the difference from the test value. Wilcoxon signed-rank shown as the non-parametric alternative.",
               p_columns=("p", "Wilcoxon p"))
     s = sig_words(r.pvalue)
@@ -192,15 +226,10 @@ def mannwhitney(df, outcome, group, alternative="two-sided"):
 def wilcoxon(df, var1, var2, alternative="two-sided"):
     d = pd.DataFrame({"a": numeric(df, var1), "b": numeric(df, var2)}).dropna()
     a, b = d.a.to_numpy(), d.b.to_numpy()
-    r = stats.wilcoxon(a, b, alternative=alternative, zero_method="wilcox", method="auto")
     diff = a - b
+    V, W, z, pval, how = signed_rank(diff, alternative)
     nz = diff[diff != 0]
-    n = len(nz)
-    W = r.statistic
-    mu = n * (n + 1) / 4
-    _, t = np.unique(np.abs(nz), return_counts=True)
-    sigma = math.sqrt(n * (n + 1) * (2 * n + 1) / 24 - np.sum(t ** 3 - t) / 48)
-    z = (W - mu) / sigma if sigma else np.nan
+    r = type("W", (), {"pvalue": pval, "statistic": W})()
     ranks = stats.rankdata(np.abs(nz))
     rpos, rneg = ranks[nz > 0].sum(), ranks[nz < 0].sum()
     rbc = (rpos - rneg) / (rpos + rneg) if (rpos + rneg) else np.nan
@@ -209,7 +238,8 @@ def wilcoxon(df, var1, var2, alternative="two-sided"):
     res.table(pd.DataFrame([{"W (smaller rank sum)": W, "Z": z, "p": r.pvalue, "Matched-pairs rank-biserial r": rbc,
                              "Median difference": np.median(diff), "Positive ranks": int((nz > 0).sum()),
                              "Negative ranks": int((nz < 0).sum()), "Ties": int((diff == 0).sum())}]),
-              f"Wilcoxon signed-rank ({alternative})")
+              f"Wilcoxon signed-rank ({alternative})",
+              f"p value: {how} (as R wilcox.test and SPSS); zero differences are excluded. V (sum of positive ranks) = {V:g}.")
     s = sig_words(r.pvalue)
     res.interpret(f"The median paired difference was {np.median(diff):.2f}; the change is {s[0]} ({pstr(r.pvalue)}), effect r = {rbc:.2f}.",
                   f"بلغ وسيط الفرق المزدوج {np.median(diff):.2f}؛ والتغير {s[1]} ({pstr(r.pvalue)})، حجم الأثر r = {rbc:.2f}.")

@@ -486,7 +486,7 @@ def build_paper(path, study: dict, results: list, refs: list = (), style="endnot
         doc.add_page_break(); doc.add_heading("Figures", level=1)
         for n, b in enumerate(figs, 1):
             doc.add_paragraph().add_run(f"Figure {n}").bold = True
-            doc.add_picture(io.BytesIO(fig_to_png_bytes(b.content, dpi=300)), width=Mm(fig_w))
+            doc.add_picture(io.BytesIO(fig_to_png_bytes(b.content, dpi=600)), width=Mm(fig_w))
     if s_tabs or s_figs:
         doc.add_page_break(); doc.add_heading("Supplementary material", level=1)
         add_para(doc, "Full statistical output for each marker (submit as a supplementary file or delete if not required).")
@@ -499,7 +499,7 @@ def build_paper(path, study: dict, results: list, refs: list = (), style="endnot
         for n, b in enumerate(s_figs, 1):
             p = doc.add_paragraph(); p.add_run(f"Figure S{n}. ").bold = True
             p.add_run(re.sub(r"\bp ([=<])", f"{pw} \\1", b.caption or ""))
-            doc.add_picture(io.BytesIO(fig_to_png_bytes(b.content, dpi=300)), width=Mm(fig_w))
+            doc.add_picture(io.BytesIO(fig_to_png_bytes(b.content, dpi=600)), width=Mm(fig_w))
     if getattr(citer, "html", False):           # journal style: format all citations now that their order is known
         from ..refman.styles import replace_tokens
         rendered = citer.render()

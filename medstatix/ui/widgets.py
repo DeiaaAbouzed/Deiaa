@@ -523,7 +523,7 @@ class ImportAssistant(QDialog):
 
 # --------------------------------------------------------------------------- export options
 EXPORT_FORMATS = [("TIFF (LZW)", "tiff"), ("PNG", "png"), ("JPEG", "jpg"), ("PDF", "pdf"), ("SVG", "svg"), ("EPS", "eps")]
-EXPORT_DPIS = [150, 300, 600, 1200]
+EXPORT_DPIS = [150, 300, 600, 1000, 1200]
 
 
 class ExportOptionsDialog(QDialog):

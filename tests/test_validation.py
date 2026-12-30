@@ -176,6 +176,36 @@ def test_gpower():  # G*Power 3.1 a priori, α = .05, power = .80, two-tailed
         check(f"G*Power N: {lab}", solve_n(F[i], es, .05, .8, k, 1, 2)[0], ref, 0, "G*Power 3.1.9 (total N)")
 
 
+def test_anova_assumptions_welch_dunnett():  # R: oneway.test, car::leveneTest, shapiro.test, DescTools::DunnettTest
+    r = run("anova1", DS["PlantGrowth (ANOVA)"], outcome="weight", group="group", posthoc="Dunnett (vs first group)")
+    rob = r.tables[2].content
+    check("Welch ANOVA F (PlantGrowth)", rob.iloc[0]["Statistic"], 5.181, 0.001, "R oneway.test")
+    check("Welch ANOVA df2", rob.iloc[0]["df2"], 17.128, 0.001, "R oneway.test")
+    check("Welch ANOVA p", rob.iloc[0]["p"], 0.01739, 0.00002, "R oneway.test")
+    check("Levene (median) F", rob.iloc[1]["Statistic"], 1.1192, 0.0001, "R car::leveneTest")
+    check("Levene (median) p", rob.iloc[1]["p"], 0.3412, 0.0001, "R car::leveneTest")
+    sw = r.tables[3].content
+    check("Shapiro-Wilk W (ctrl)", sw.iloc[0]["Shapiro-Wilk W"], 0.95668, 0.00002, "R shapiro.test")
+    check("Shapiro-Wilk p (ctrl)", sw.iloc[0]["p"], 0.7475, 0.0001, "R shapiro.test")
+    ph = r.tables[4].content
+    check("Dunnett p trt1-ctrl", ph.iloc[0]["p (adj.)"], 0.3227, 0.0005, "R DescTools::DunnettTest")
+    check("Dunnett p trt2-ctrl", ph.iloc[1]["p (adj.)"], 0.1535, 0.0005, "R DescTools::DunnettTest")
+
+
+def test_rank_tests_like_r():  # R: wilcox.test (sleep), FSA::dunnTest(weight ~ group, PlantGrowth, method = "holm")
+    r = run("mannwhitney", SLEEP, outcome="extra", group="group")
+    check("Mann-Whitney U (sleep)", tval(r, 1, 0, "U"), 25.5, 1e-9, "R wilcox.test W")
+    check("Mann-Whitney p (sleep)", tval(r, 1, 0, "p"), 0.06933, 0.00002, "R wilcox.test")
+    d = pd.DataFrame({"a": SLEEP.extra[:10].values, "b": SLEEP.extra[10:].values})
+    r = run("wilcoxon", d, var1="a", var2="b")
+    check("Wilcoxon paired p (sleep, ties + zero)", tval(r, 1, 0, "p"), 0.009091, 0.000005, "R wilcox.test paired")
+    r = run("kruskal", DS["PlantGrowth (ANOVA)"], outcome="weight", group="group")
+    dn = r.tables[2].content
+    check("Dunn z ctrl-trt1", dn.iloc[0]["z"], 1.117725, 0.00001, "R FSA::dunnTest")
+    check("Dunn p (Holm) ctrl-trt2", dn.iloc[1]["p (adj.)"], 0.1823282, 0.00001, "R FSA::dunnTest")
+    check("Dunn p (Holm) trt1-trt2", dn.iloc[2]["p (adj.)"], 0.0150, 0.0001, "R FSA::dunnTest")
+
+
 def test_all_analyses_run():
     """Smoke test: every analysis runs end-to-end on the simulated trial dataset."""
     t = DS["Clinical trial (simulated)"]

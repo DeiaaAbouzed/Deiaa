@@ -39,6 +39,23 @@ MedStatix Pro brings together what researchers usually spread across SPSS, Graph
 | Charts | Heatmap, volcano, radar, Kaplan–Meier, forest |
 | Sample size | **G*Power-style a priori / post hoc / sensitivity**, t-tests, proportions, ANOVA, correlation, log-rank (Schoenfeld), diagnostic sensitivity (Buderer), Mead's resource equation for animal studies |
 
+## New in v2.7: better image enhancement, sharper statistics figures, results checked against R
+
+- **Research images studio**: nine automatic looks (Smart, Natural, Vivid, Clean, Crisp detail, Low-light rescue,
+  Clear/dehaze, Even lighting, Black & white), each shown as a thumbnail, with a ⭐ on the best measured result and a
+  strength slider (0–150 %). Manual tools in six tabs: light (exposure, contrast, shadows, highlights, mid-tones, black
+  and white points), clarity (clarity, CLAHE, dehaze, uneven-lighting correction), colour (temperature, tint, saturation,
+  vibrance, colour-cast removal), noise (five methods: non-local means, bilateral, total variation, median, Gaussian;
+  colour noise; JPEG artefacts; automatic setting from the measured noise), sharpening (amount, radius, threshold) and
+  geometry. Save your own presets; compare with a slider, side by side, or alone. All operations stay global and logged;
+  blots and gels still accept linear changes only.
+- **Statistics figures**: rendered for the screen's real pixel density (sharp on high-DPI displays); export at an exact
+  printed width and dpi (group figures are re-laid out at that width), RGB without transparency, 1000 dpi option,
+  editable text in PDF/SVG/EPS; Word exports embed 600 dpi figures.
+- **Accuracy**: the Wilcoxon signed-rank p value now follows R's wilcox.test / SPSS when there are ties or zero
+  differences; 18 more reference checks against R (Welch ANOVA, Levene, Shapiro-Wilk, Dunnett, Mann-Whitney, Wilcoxon,
+  Dunn) all pass.
+
 ## New in v2.6: the reference GraphPad look, column width, right-click menu, separate analyses
 
 - **Default figure look** matches a typical GraphPad Prism figure: coloured outline bars with a light fill, SD error bars

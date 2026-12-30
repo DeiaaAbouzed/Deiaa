@@ -195,7 +195,7 @@ def results_to_docx(results: list[Result], path: str, include_methods=True):
                     p.add_run(b.note).font.size = Pt(9)
             elif b.kind == "figure":
                 fcount += 1
-                png = fig_to_png_bytes(b.content, dpi=300)
+                png = fig_to_png_bytes(b.content, dpi=600)
                 w_mm = min(160, max(85, b.content.get_size_inches()[0] * 25.4 * 1.05))
                 doc.add_picture(io.BytesIO(png), width=Mm(w_mm))
                 doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -312,18 +312,62 @@ def results_to_xlsx(results: list[Result], path: str):
                     ws.column_dimensions[col[0].column_letter].width = min(width, 45)
 
 
+def _print_ready(fig, width_mm):
+    """A figure laid out for the requested printed width: group figures are re-drawn at that width (fonts keep their
+    point size and nothing is squeezed); other figures are returned as they are and scaled when saved."""
+    spec = getattr(fig, "_mx_spec", None)
+    if spec is not None and width_mm:
+        from ..plots.groupfig import render
+        sp = spec.copy(); sp.width_mm = float(width_mm); sp.height_mm = 0.0
+        try:
+            return render(sp), True
+        except Exception:
+            pass
+    return fig, False
+
+
 def export_figure(fig, path: str, dpi: int | None = None, width_mm=None, height_mm=None):
-    """Save a figure in PNG / TIFF (LZW) / SVG / PDF / EPS at the requested resolution."""
-    dpi = dpi or SETTINGS.export_dpi
+    """Save a figure in TIFF (LZW) / PNG / JPEG / PDF / SVG / EPS.
+
+    Raster files are written in RGB without transparency, with the dpi stored in the file. With a print width, the
+    saved image is exactly width_mm wide at that dpi; group figures are re-laid out at that width first. Vector files
+    keep the text as real, editable text (TrueType fonts in PDF/EPS, text elements in SVG)."""
+    import matplotlib as mpl
+    from PIL import Image
+    dpi = int(dpi or SETTINGS.export_dpi)
     ext = os.path.splitext(path)[1].lower()
-    old = fig.get_size_inches().copy()
-    if width_mm and height_mm:
-        fig.set_size_inches(width_mm / 25.4, height_mm / 25.4)
-    kw = dict(dpi=dpi, bbox_inches="tight")
+    fig2, relaid = _print_ready(fig, width_mm) if width_mm else (fig, False)
+    rc = {"pdf.fonttype": 42, "ps.fonttype": 42, "svg.fonttype": "none", "savefig.facecolor": "white"}
+    with mpl.rc_context(rc):
+        if ext in (".pdf", ".svg", ".eps"):
+            old = fig2.get_size_inches().copy()
+            if width_mm and not relaid:
+                w0, h0 = old
+                fig2.set_size_inches(width_mm / 25.4, (height_mm / 25.4) if height_mm else width_mm / 25.4 * h0 / w0)
+            fig2.savefig(path, dpi=dpi, bbox_inches="tight")
+            fig2.set_size_inches(*old)
+            return
+        save_dpi = dpi
+        if width_mm:            # scale so that the tight image is exactly width_mm wide at `dpi`
+            from matplotlib.backends.backend_agg import FigureCanvasAgg
+            canvas = fig2.canvas if hasattr(fig2.canvas, "get_renderer") else FigureCanvasAgg(fig2)
+            tb = fig2.get_tightbbox(canvas.get_renderer())
+            w_in = tb.width + 2 * mpl.rcParams["savefig.pad_inches"]
+            save_dpi = dpi * (width_mm / 25.4) / max(w_in, 1e-3)
+        buf = io.BytesIO()
+        fig2.savefig(buf, format="png", dpi=save_dpi, bbox_inches="tight")
+    im = Image.open(io.BytesIO(buf.getvalue()))
+    if im.mode in ("RGBA", "LA", "P"):
+        bg = Image.new("RGB", im.size, "white"); bg.paste(im, mask=im.convert("RGBA").split()[-1]); im = bg
+    else:
+        im = im.convert("RGB")
+    if width_mm:
+        tw = int(round(width_mm / 25.4 * dpi))
+        if abs(im.width - tw) > 0:
+            im = im.resize((tw, max(1, int(round(im.height * tw / im.width)))), Image.LANCZOS)
+    kw = {"dpi": (dpi, dpi)}
     if ext in (".tif", ".tiff"):
-        kw["pil_kwargs"] = {"compression": "tiff_lzw"}
-    if ext in (".jpg", ".jpeg"):
-        kw["pil_kwargs"] = {"quality": 97, "subsampling": 0}
-        kw["facecolor"] = "white"
-    fig.savefig(path, **kw)
-    fig.set_size_inches(*old)
+        kw["compression"] = "tiff_lzw"
+    elif ext in (".jpg", ".jpeg"):
+        kw.update(quality=97, subsampling=0)
+    im.save(path, **kw)

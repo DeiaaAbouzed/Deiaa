@@ -5,17 +5,18 @@ from __future__ import annotations
 import os
 
 import numpy as np
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import Qt, QTimer, QSize, QSettings
+from PySide6.QtGui import QPixmap, QIcon
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
-                               QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton, QScrollArea, QSlider,
+                               QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QListView, QMessageBox, QTabWidget, QInputDialog, QPushButton, QScrollArea, QSlider,
                                QSplitter, QVBoxLayout, QWidget)
 
 from ..core.settings import SETTINGS
 from ..imaging import general as GN
+from ..imaging import enhance as EN
 from .histology import np_to_qimage
 
-PREVIEW_SIDE = 1400
+PREVIEW_SIDE = 1200
 
 
 def T(en, ar):
@@ -55,7 +56,13 @@ class FigureStudio(QWidget):
         self.view = QLabel(T("Open an image to begin.", "افتح صورة للبدء.")); self.view.setAlignment(Qt.AlignCenter)
         self.view.setMinimumSize(500, 400); self.view.setStyleSheet("background:#1E2330; color:#C9D1E0;")
         ml.addWidget(self.view, 1)
-        r = QHBoxLayout(); r.addWidget(QLabel(T("Before", "قبل")))
+        r = QHBoxLayout()
+        self.cmp = QComboBox()
+        for k, en, ar in [("split", "Before | after slider", "قبل | بعد بالمنزلق"), ("side", "Side by side", "جنبًا إلى جنب"),
+                          ("after", "Result only", "النتيجة فقط"), ("before", "Original only", "الأصل فقط")]:
+            self.cmp.addItem(T(en, ar), k)
+        self.cmp.currentIndexChanged.connect(self._show); r.addWidget(self.cmp)
+        r.addWidget(QLabel(T("Before", "قبل")))
         self.split = QSlider(Qt.Horizontal); self.split.setRange(0, 100); self.split.setValue(50)
         self.split.valueChanged.connect(self._show); r.addWidget(self.split, 1); r.addWidget(QLabel(T("After", "بعد")))
         ml.addLayout(r)
@@ -63,28 +70,83 @@ class FigureStudio(QWidget):
         split.addWidget(mid)
         # ---- right: controls
         panel = QWidget(); pl = QVBoxLayout(panel)
-        g = QGroupBox(T("1 · Image type and one-click enhancement", "١ · نوع الصورة والتحسين بضغطة")); f = QFormLayout(g)
+        g = QGroupBox(T("1 · Image type and automatic enhancement", "١ · نوع الصورة والتحسين التلقائي")); f = QFormLayout(g)
         self.kind = QComboBox(); self.kind.addItem(T("Detect automatically", "تحديد تلقائي"), "auto")
         for k, (en, ar) in GN.KINDS.items():
             self.kind.addItem(T(en, ar), k)
-        self.kind.currentIndexChanged.connect(self._changed); f.addRow(T("Type", "النوع"), self.kind)
-        self.enh = QCheckBox(T("Apply the recommended enhancement for this type", "طبّق التحسين المقترح لهذا النوع"))
-        self.enh.setChecked(True); self.enh.toggled.connect(self._changed); f.addRow(self.enh)
+        self.kind.currentIndexChanged.connect(lambda *_: (self._thumbs(), self._changed())); f.addRow(T("Type", "النوع"), self.kind)
         self.kind_note = QLabel(""); self.kind_note.setWordWrap(True); self.kind_note.setObjectName("hint")
-        self.kind_note.setMinimumHeight(self.kind_note.fontMetrics().height() * 4); f.addRow(self.kind_note)
+        self.kind_note.setMinimumHeight(self.kind_note.fontMetrics().height() * 3); f.addRow(self.kind_note)
+        hint = QLabel(T("Pick an automatic look (⭐ = best measured result for this image):", "اختر شكلًا تلقائيًا (⭐ = أفضل نتيجة مقاسة لهذه الصورة):"))
+        hint.setWordWrap(True); f.addRow(hint)
+        self.modes = QListWidget(); self.modes.setViewMode(QListView.IconMode); self.modes.setIconSize(QSize(104, 78))
+        self.modes.setResizeMode(QListView.Adjust); self.modes.setMovement(QListView.Static); self.modes.setSpacing(4)
+        self.modes.setWordWrap(True); self.modes.setGridSize(QSize(118, 118)); self.modes.setMinimumHeight(250)
+        self.modes.currentRowChanged.connect(lambda *_: self._changed()); f.addRow(self.modes)
+        self.mode_keys = []
+        self.strength = QSlider(Qt.Horizontal); self.strength.setRange(0, 150); self.strength.setValue(100)
+        self.strength_lbl = QLabel("100%")
+        self.strength.valueChanged.connect(lambda v: (self.strength_lbl.setText(f"{v}%"), self._changed()))
+        rs_ = QHBoxLayout(); rs_.addWidget(self.strength, 1); rs_.addWidget(self.strength_lbl)
+        f.addRow(T("Strength", "قوة التحسين"), rs_)
         pl.addWidget(g)
-        g = QGroupBox(T("2 · Fine adjustments (whole image)", "٢ · ضبط دقيق (للصورة كلها)")); f = QFormLayout(g)
-        self.sl = {}
-        for key, en, ar, lo, hi, v in [("brightness", "Brightness", "الإضاءة", -20, 20, 0), ("contrast", "Contrast", "التباين", 70, 140, 100),
-                                       ("saturation", "Saturation", "التشبع", 70, 140, 100), ("denoise", "Noise reduction", "إزالة التشويش", 0, 100, 0),
-                                       ("sharpen", "Sharpness", "الحدة", 0, 80, 0), ("clahe", "Local contrast", "تباين موضعي", 0, 50, 0)]:
-            s = QSlider(Qt.Horizontal); s.setRange(lo, hi); s.setValue(v); s.valueChanged.connect(self._changed)
-            self.sl[key] = s; f.addRow(T(en, ar), s)
+        g = QGroupBox(T("2 · Manual adjustments (whole image)", "٢ · تعديلات يدوية (للصورة كلها)")); gl = QVBoxLayout(g)
+        self.tabs = QTabWidget(); gl.addWidget(self.tabs)
+        self.sl, self.sl_lbl = {}, {}
+        tabs = [
+            (T("Light", "الإضاءة"), [("exposure", "Exposure", "التعريض", -100, 100, 0), ("contrast", "Contrast", "التباين", 60, 150, 100),
+                                     ("brightness", "Brightness", "السطوع", -25, 25, 0),
+                                     ("shadows", "Shadows (lift)", "الظلال (تفتيح)", 0, 100, 0), ("highlights", "Highlights (recover)", "الإضاءات العالية (استرجاع)", 0, 100, 0),
+                                     ("midtones", "Mid-tones", "الدرجات المتوسطة", -100, 100, 0), ("blacks", "Deeper blacks", "تعميق الأسود", 0, 100, 0),
+                                     ("whites", "Brighter whites", "تفتيح الأبيض", 0, 100, 0)]),
+            (T("Clarity", "الوضوح"), [("clarity", "Clarity", "الوضوح", 0, 100, 0), ("clahe", "Local contrast (CLAHE)", "تباين موضعي (CLAHE)", 0, 60, 0),
+                                      ("dehaze", "Remove haze", "إزالة الضباب", 0, 100, 0), ("even", "Even out lighting", "توحيد الإضاءة", 0, 100, 0)]),
+            (T("Colour", "الألوان"), [("temperature", "Temperature (cool ↔ warm)", "الحرارة (بارد ↔ دافئ)", -100, 100, 0),
+                                      ("tint", "Tint (green ↔ magenta)", "الصبغة (أخضر ↔ أرجواني)", -100, 100, 0),
+                                      ("saturation", "Saturation", "التشبع", 0, 160, 100), ("vibrance", "Vibrance", "الحيوية", 0, 100, 0),
+                                      ("cast", "Remove colour cast", "إزالة الصبغة اللونية", 0, 100, 0)]),
+            (T("Noise", "الشوشرة"), [("denoise", "Noise reduction", "تقليل الشوشرة", 0, 100, 0),
+                                     ("cnoise", "Colour noise", "الشوشرة اللونية", 0, 100, 0), ("dejpeg", "JPEG artefacts", "تشوهات JPEG", 0, 100, 0)]),
+            (T("Sharpness", "الحدة"), [("sharpen", "Amount", "المقدار", 0, 150, 0), ("radius", "Radius (×0.1 px)", "نصف القطر (×0.1 بكسل)", 4, 40, 10),
+                                       ("threshold", "Threshold (protects flat areas)", "العتبة (تحمي المساحات الناعمة)", 0, 60, 15)]),
+        ]
+        for name, rows in tabs:
+            w = QWidget(); fl = QFormLayout(w)
+            for key, en, ar, lo, hi, v in rows:
+                sl = QSlider(Qt.Horizontal); sl.setRange(lo, hi); sl.setValue(v); sl.setProperty("default", v)
+                lb = QLabel(str(v)); lb.setMinimumWidth(32)
+                sl.valueChanged.connect(lambda val, l=lb: (l.setText(str(val)), self._changed()))
+                h = QHBoxLayout(); h.addWidget(sl, 1); h.addWidget(lb)
+                self.sl[key] = sl; self.sl_lbl[key] = lb; fl.addRow(T(en, ar), h)
+            if name == T("Noise", "الشوشرة"):
+                self.dn_method = QComboBox()
+                for k, (en, ar) in EN.DENOISE_METHODS.items():
+                    self.dn_method.addItem(T(en, ar), k)
+                self.dn_method.currentIndexChanged.connect(lambda *_: self._changed())
+                fl.insertRow(0, T("Method", "الطريقة"), self.dn_method)
+                nb = QPushButton(T("Measure noise and set automatically", "قِس الشوشرة واضبط تلقائيًا")); nb.clicked.connect(self.auto_noise)
+                fl.addRow(nb)
+            self.tabs.addTab(w, name)
+        w = QWidget(); fl = QFormLayout(w)
         self.cb = {}
         for key, en, ar in [("straighten", "Straighten automatically", "تعديل الميل تلقائيًا"), ("autocrop", "Remove empty borders", "إزالة الحواف الفارغة"),
+                            ("flip", "Mirror (left ↔ right)", "انعكاس (يمين ↔ يسار)"),
                             ("grayscale", "Greyscale", "رمادي"), ("invert", "Invert (dark bands on light)", "عكس الألوان")]:
-            c = QCheckBox(T(en, ar)); c.toggled.connect(self._changed); self.cb[key] = c; f.addRow(c)
-        rs = QPushButton(T("Reset adjustments", "إعادة الضبط")); rs.clicked.connect(self.reset); f.addRow(rs)
+            c = QCheckBox(T(en, ar)); c.toggled.connect(self._changed); self.cb[key] = c; fl.addRow(c)
+        self.rot = QComboBox()
+        for k, t_ in enumerate(["0°", "90°", "180°", "270°"]):
+            self.rot.addItem(t_, k)
+        self.rot.currentIndexChanged.connect(lambda *_: self._changed()); fl.addRow(T("Rotate", "تدوير"), self.rot)
+        self.tabs.addTab(w, T("Geometry", "الهندسة"))
+        r = QHBoxLayout()
+        rs = QPushButton(T("Reset manual", "تصفير اليدوي")); rs.clicked.connect(self.reset); r.addWidget(rs)
+        sp_ = QPushButton("💾 " + T("Save as my preset", "حفظ كإعداد خاص")); sp_.clicked.connect(self.save_preset); r.addWidget(sp_)
+        gl.addLayout(r)
+        r = QHBoxLayout()
+        self.presets = QComboBox(); self.presets.setMinimumWidth(150); r.addWidget(QLabel(T("My presets", "إعداداتي"))); r.addWidget(self.presets, 1)
+        lp = QPushButton(T("Apply", "تطبيق")); lp.clicked.connect(self.load_preset); r.addWidget(lp)
+        gl.addLayout(r)
+        self._fill_presets()
         pl.addWidget(g)
         g = QGroupBox(T("3 · Size in print and resolution (dpi)", "٣ · المقاس في الطباعة والدقة (dpi)")); f = QFormLayout(g)
         self.width = QComboBox()
@@ -132,9 +194,9 @@ class FigureStudio(QWidget):
             b = QPushButton(txt); b.clicked.connect(fn); f.addRow(b)
         pl.addWidget(g)
         pl.addStretch(1)
-        sc = QScrollArea(); sc.setWidget(panel); sc.setWidgetResizable(True); sc.setMinimumWidth(380)
+        sc = QScrollArea(); sc.setWidget(panel); sc.setWidgetResizable(True); sc.setMinimumWidth(580)
         split.addWidget(sc)
-        split.setSizes([220, 800, 400])
+        split.setSizes([180, 760, 600])
 
     # ------------------------------------------------------------------ data
     def open(self):
@@ -158,14 +220,130 @@ class FigureStudio(QWidget):
     def _select(self, i):
         if 0 <= i < len(self.paths):
             self.cur = self.paths[i]
+            self._thumbs()
             self._changed(immediate=True)
 
     def reset(self):
         for k, s in self.sl.items():
-            s.blockSignals(True); s.setValue(100 if k in ("contrast", "saturation") else 0); s.blockSignals(False)
+            s.blockSignals(True); s.setValue(s.property("default")); s.blockSignals(False); self.sl_lbl[k].setText(str(s.value()))
         for c in self.cb.values():
             c.blockSignals(True); c.setChecked(False); c.blockSignals(False)
+        self.rot.blockSignals(True); self.rot.setCurrentIndex(0); self.rot.blockSignals(False)
         self._changed()
+
+    # ------------------------------------------------------------------ automatic modes (thumbnails)
+    def _mode_list(self, kind):
+        if kind == "photo":     # the photo recipe is the Smart mode itself
+            keys = [("type", T("Smart (adapts to this image)", "ذكي (يتكيّف مع الصورة)"))]
+        else:
+            keys = [("type", T("Recommended for this type", "المقترح لهذا النوع"))]
+        if kind in ("photo", "fluorescence", "scan") or self.expert.isChecked():
+            keys += [(k, T(en, ar)) for k, (en, ar) in EN.MODES.items() if not (kind == "photo" and k == "smart")]
+        return keys + [("none", T("None (manual only)", "بدون (يدوي فقط)"))]
+
+    def _auto_steps(self, img, kind, key):
+        if key == "none":
+            return []
+        if key == "type":
+            return GN.preset(kind, img)
+        return EN.mode_steps(key, GN.to_f(img), kind)
+
+    def _thumbs(self):
+        """Small previews of every automatic mode, with a star on the best measured one."""
+        if not self.cur:
+            return
+        img = self.images[self.cur]
+        kind = self.kind_of(img)
+        tiny = _small(img, 260)
+        prev = self.mode_keys[self.modes.currentRow()] if 0 <= self.modes.currentRow() < len(self.mode_keys) else "type"
+        self.modes.blockSignals(True); self.modes.clear(); self.mode_keys = []
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        best, best_score = None, -1e9
+        try:
+            for key, name in self._mode_list(kind):
+                try:
+                    out, _ = GN.apply(tiny, self._auto_steps(tiny, kind, key), kind, self.expert.isChecked())
+                except Exception:
+                    continue
+                if key not in ("none", "bw") and out.ndim == 3:
+                    sc = EN.score(GN.to_f(out))
+                    if sc > best_score:
+                        best, best_score = key, sc
+                it = QListWidgetItem(QIcon(QPixmap.fromImage(np_to_qimage(np.ascontiguousarray(out)))), name)
+                it.setToolTip(name); self.modes.addItem(it); self.mode_keys.append(key)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if best is not None:
+            i = self.mode_keys.index(best)
+            self.modes.item(i).setText("⭐ " + self.modes.item(i).text())
+        self.best_mode = best
+        self.modes.setCurrentRow(self.mode_keys.index(prev) if prev in self.mode_keys else 0)
+        self.modes.blockSignals(False)
+
+    def auto_noise(self):
+        if not self.cur:
+            return
+        nz = EN.noise_sigma(GN.to_f(_small(self.images[self.cur])))
+        self.sl["denoise"].setValue(int(min(100, nz * 3500)))
+        self.sl["cnoise"].setValue(int(min(100, nz * 4000)))
+        self.dn_method.setCurrentIndex(max(0, self.dn_method.findData("nlm")))
+
+    # ------------------------------------------------------------------ user presets
+    def _qs(self):
+        return QSettings("MedStatix", "MedStatixPro")
+
+    def _fill_presets(self):
+        import json
+        self.presets.clear()
+        try:
+            d = json.loads(self._qs().value("image_presets", "{}") or "{}")
+        except Exception:
+            d = {}
+        for name in d:
+            self.presets.addItem(name)
+
+    def current_settings(self):
+        return {"sliders": {k: s.value() for k, s in self.sl.items()}, "checks": {k: c.isChecked() for k, c in self.cb.items()},
+                "rotate": self.rot.currentIndex(), "method": self.dn_method.currentData(),
+                "mode": self.mode_keys[self.modes.currentRow()] if 0 <= self.modes.currentRow() < len(self.mode_keys) else "type",
+                "strength": self.strength.value()}
+
+    def apply_settings(self, d):
+        for k, v in d.get("sliders", {}).items():
+            if k in self.sl:
+                self.sl[k].blockSignals(True); self.sl[k].setValue(int(v)); self.sl[k].blockSignals(False); self.sl_lbl[k].setText(str(int(v)))
+        for k, v in d.get("checks", {}).items():
+            if k in self.cb:
+                self.cb[k].blockSignals(True); self.cb[k].setChecked(bool(v)); self.cb[k].blockSignals(False)
+        self.rot.setCurrentIndex(int(d.get("rotate", 0)))
+        self.dn_method.setCurrentIndex(max(0, self.dn_method.findData(d.get("method", "nlm"))))
+        self.strength.setValue(int(d.get("strength", 100)))
+        if d.get("mode") in self.mode_keys:
+            self.modes.setCurrentRow(self.mode_keys.index(d["mode"]))
+        self._changed()
+
+    def save_preset(self):
+        import json
+        name, ok = QInputDialog.getText(self, "MedStatix", T("Name of this preset", "اسم هذا الإعداد"))
+        if not ok or not name.strip():
+            return
+        qs = self._qs()
+        try:
+            d = json.loads(qs.value("image_presets", "{}") or "{}")
+        except Exception:
+            d = {}
+        d[name.strip()] = self.current_settings()
+        qs.setValue("image_presets", json.dumps(d, ensure_ascii=False))
+        self._fill_presets(); self.presets.setCurrentText(name.strip())
+
+    def load_preset(self):
+        import json
+        try:
+            d = json.loads(self._qs().value("image_presets", "{}") or "{}")
+        except Exception:
+            d = {}
+        if self.presets.currentText() in d:
+            self.apply_settings(d[self.presets.currentText()])
 
     # ------------------------------------------------------------------ recipe
     def kind_of(self, img):
@@ -173,26 +351,63 @@ class FigureStudio(QWidget):
         return GN.detect_kind(img) if k == "auto" else k
 
     def steps_for(self, img, kind):
-        st = GN.preset(kind, img) if self.enh.isChecked() else []
-        have = {s["op"] for s in st}
-        for key in ("straighten", "autocrop"):
-            if self.cb[key].isChecked() and key not in have:
-                st.insert(0, {"op": key, "params": {}})
+        """Geometry → (automatic mode, mixed at the chosen strength) → manual noise → light → colour → sharpening."""
+        v = {k: s.value() for k, s in self.sl.items()}
+        st = []
+        if self.rot.currentIndex():
+            st.append({"op": "rotate90", "params": {"k": self.rot.currentIndex()}})
+        if self.cb["flip"].isChecked():
+            st.append({"op": "flip", "params": {"horizontal": True}})
+        key = self.mode_keys[self.modes.currentRow()] if 0 <= self.modes.currentRow() < len(self.mode_keys) else "type"
+        auto = self._auto_steps(img, kind, key)
+        have = {s["op"] for s in auto}
+        for k in ("straighten", "autocrop"):
+            if self.cb[k].isChecked() and k not in have:
+                st.append({"op": k, "params": {}})
+        geo = [s for s in auto if s["op"] in ("straighten", "autocrop")]
+        st += geo
+        st.append({"op": "mark", "params": {}})
+        st += [s for s in auto if s["op"] not in ("straighten", "autocrop")]
+        if self.strength.value() != 100:
+            st.append({"op": "mix", "params": {"strength": self.strength.value() / 100}})
+        if v["dejpeg"]:
+            st.append({"op": "dejpeg", "params": {"strength": v["dejpeg"] / 100}})
+        if v["cnoise"]:
+            st.append({"op": "colour_noise", "params": {"strength": v["cnoise"] / 100}})
+        if v["denoise"]:
+            st.append({"op": "denoise2", "params": {"method": self.dn_method.currentData(), "strength": v["denoise"] / 100}})
+        if v["cast"]:
+            st.append({"op": "auto_colour", "params": {"strength": v["cast"] / 100}})
+        if v["even"]:
+            st.append({"op": "even_light", "params": {"strength": v["even"] / 100}})
+        if v["dehaze"]:
+            st.append({"op": "dehaze", "params": {"strength": v["dehaze"] / 100}})
+        if v["exposure"]:
+            st.append({"op": "exposure", "params": {"ev": v["exposure"] / 100}})
+        if v["shadows"] or v["highlights"]:
+            st.append({"op": "shadows_highlights", "params": {"shadows": v["shadows"] / 100, "highlights": v["highlights"] / 100}})
+        if v["midtones"] or v["blacks"] or v["whites"]:
+            st.append({"op": "curve", "params": {"midtones": v["midtones"] / 100, "blacks": v["blacks"] / 100, "whites": v["whites"] / 100}})
+        b, c = v["brightness"] / 100, v["contrast"] / 100
+        if b or c != 1:
+            st.append({"op": "brightness_contrast", "params": {"brightness": b, "contrast": c}})
+        if v["clahe"]:
+            st.append({"op": "clahe", "params": {"strength": v["clahe"] / 100}})
+        if v["clarity"]:
+            st.append({"op": "clarity", "params": {"amount": v["clarity"] / 100}})
+        if v["temperature"] or v["tint"]:
+            st.append({"op": "temperature", "params": {"temperature": v["temperature"] / 100, "tint": v["tint"] / 100}})
+        if v["saturation"] != 100:
+            st.append({"op": "saturation", "params": {"factor": v["saturation"] / 100}})
+        if v["vibrance"]:
+            st.append({"op": "vibrance", "params": {"amount": v["vibrance"] / 100}})
+        if v["sharpen"]:
+            st.append({"op": "sharpen2", "params": {"amount": v["sharpen"] / 100, "radius": v["radius"] / 10,
+                                                     "threshold": v["threshold"] / 1000}})
         if self.cb["grayscale"].isChecked() and "grayscale" not in have:
             st.append({"op": "grayscale", "params": {}})
         if self.cb["invert"].isChecked():
             st.append({"op": "invert", "params": {}})
-        b, c = self.sl["brightness"].value() / 100, self.sl["contrast"].value() / 100
-        if b or c != 1:
-            st.append({"op": "brightness_contrast", "params": {"brightness": b, "contrast": c}})
-        if self.sl["saturation"].value() != 100:
-            st.append({"op": "saturation", "params": {"factor": self.sl["saturation"].value() / 100}})
-        if self.sl["clahe"].value():
-            st.append({"op": "clahe", "params": {"strength": self.sl["clahe"].value() / 100}})
-        if self.sl["denoise"].value():
-            st.append({"op": "denoise", "params": {"strength": self.sl["denoise"].value() / 100}})
-        if self.sl["sharpen"].value():
-            st.append({"op": "sharpen", "params": {"amount": self.sl["sharpen"].value() / 100, "radius": 1.0}})
         return st
 
     def width_mm(self):
@@ -231,8 +446,10 @@ class FigureStudio(QWidget):
                  "photo": "", "scan": "", "fluorescence": T("Levels are applied identically to all channels.", "تُطبَّق المستويات بالتساوي على كل القنوات.")}
         self.kind_note.setText(T("Detected: ", "النوع: ") + T(*GN.KINDS[kind]) + (" — " + notes[kind] if notes[kind] else ""))
         q0, q1 = GN.quality(self.preview_in), GN.quality(self.preview_out)
-        rows = "".join(f"<td style='padding:0 8px'>{k}<br><b>{q0[k]}</b> → <b>{q1[k]}</b></td>"
-                       for k in ("sharpness", "noise", "contrast (SD)", "clipped bright %"))
+        names = {"sharpness": T("Edge detail", "وضوح الحواف"), "noise": T("Noise", "الشوشرة"), "contrast (SD)": T("Contrast", "التباين"),
+                 "clipped bright %": T("Burnt highlights %", "إضاءة محروقة %"), "clipped dark %": T("Crushed shadows %", "ظلال مطموسة %")}
+        rows = "".join(f"<td style='padding:0 8px'>{names[k]}<br>&#x2066;<b>{q0[k]}</b> → <b>{q1[k]}</b>&#x2069;</td>"
+                       for k in ("sharpness", "noise", "contrast (SD)", "clipped bright %", "clipped dark %"))
         self.qual.setText(f"<table><tr>{rows}</tr></table>")
         self._show(); self._plan()
 
@@ -240,15 +457,27 @@ class FigureStudio(QWidget):
         if self.preview_out is None:
             return
         a, b = self.preview_in, self.preview_out
-        if a.shape != b.shape:          # cropped / rotated: show the processed image only on the right part
+        if a.shape[:2] != b.shape[:2]:          # cropped / rotated: bring the original to the same size for the comparison
             from PIL import Image
             a = np.asarray(Image.fromarray(a).resize((b.shape[1], b.shape[0])))
-        x = int(b.shape[1] * self.split.value() / 100)
-        comp = b.copy(); comp[:, :x] = a[:, :x]
-        if 0 < x < b.shape[1]:
-            comp[:, max(0, x - 1):x + 1] = (200, 54, 75)
-        pm = QPixmap.fromImage(np_to_qimage(comp))
-        self.view.setPixmap(pm.scaled(self.view.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        mode = self.cmp.currentData() if hasattr(self, "cmp") else "split"
+        if mode == "after":
+            comp = b
+        elif mode == "before":
+            comp = a
+        elif mode == "side":
+            gap = np.full((b.shape[0], max(4, b.shape[1] // 100), 3), 255, np.uint8)
+            comp = np.concatenate([a, gap, b], 1)
+        else:
+            x = int(b.shape[1] * self.split.value() / 100)
+            comp = b.copy(); comp[:, :x] = a[:, :x]
+            if 0 < x < b.shape[1]:
+                comp[:, max(0, x - 1):x + 1] = (200, 54, 75)
+        self.split.setEnabled(mode == "split")
+        pm = QPixmap.fromImage(np_to_qimage(np.ascontiguousarray(comp)))
+        dpr = self.view.devicePixelRatioF()
+        pm = pm.scaled(self.view.size() * dpr, Qt.KeepAspectRatio, Qt.SmoothTransformation); pm.setDevicePixelRatio(dpr)
+        self.view.setPixmap(pm)
 
     def resizeEvent(self, e):
         super().resizeEvent(e); self._show()
@@ -288,7 +517,7 @@ class FigureStudio(QWidget):
 
     def _expert(self, on):
         SETTINGS.expert_mode = bool(on)
-        self._changed()
+        self._thumbs(); self._changed()
 
     # ------------------------------------------------------------------ export
     def render_full(self, path):
